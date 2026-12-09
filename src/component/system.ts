@@ -1,8 +1,9 @@
 import { Effect, Option, Result, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { ConnectorSystem, SystemFailure } from "jive-abstract-connector";
-import type { backendHost } from "jive-abstract-connector-backend-host";
-import { blobOfCredential, credentialOfBlob, type ManagedCredential } from "./credential";
+import type { backendHost } from "jive-abstract-resource-provider-backend-host";
+import { credentialFor, SERVER_RESOURCES, teamOAuthScopes } from "./credential";
+import { blobOfCredential, credentialOfBlob, type ManagedCredential } from "./managedCredential";
 import { ManagementApi, ManagementRequestFailed, type ConvexCloudDeployment } from "./managementApi/interface";
 import { managementApiLayer } from "./managementApi/impl";
 import { exchangeOAuth, oauthCallback } from "./oauth";
@@ -137,6 +138,11 @@ export function convexSystem(input: { readonly managementApiUrl: () => string })
   return {
     system: "convex",
     refusals: {},
+    legacyResources: SERVER_RESOURCES,
+    credentialFor: (input) => ({
+      request: { scopes: [...teamOAuthScopes], parameters: {} },
+      warning: credentialFor(input).warning,
+    }),
     // The gate turns a throw here into fixed words, so nothing of the blob gets out.
     tokenOf: (blob) => Option.getOrThrowWith(credentialOfBlob(blob), () => new Error("not a credential this connector stored")),
     secretsOf: ({ teamToken }) => [teamToken],
@@ -151,13 +157,13 @@ export function convexSystem(input: { readonly managementApiUrl: () => string })
         if (Option.isNone(yield* findServer(credential))) {
           return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "the granted team does not contain the organization's recorded production deployment" }));
         }
-        return { credential: { blob: blobOfCredential(credential), expiresAt: null, refreshable: false }, account: { id: String(team), name: `Convex team ${team}` } };
+        return { credential: { blob: blobOfCredential(credential), expiresAt: null, refreshable: false }, account: { id: String(team), name: `Convex team ${team}` }, covers: SERVER_RESOURCES };
       }
       const credential = credentialOfBlob(blob);
       if (Option.isNone(credential)) return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "what was brought is not a credential of this connector" }));
       const team = yield* api.teamOfToken(credential.value.teamToken);
       if (team !== credential.value.team) return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "the token is of another team than the one recorded" }));
-      return { credential: { blob, expiresAt: null, refreshable: false }, account: { id: String(team), name: `Convex team ${team}` } };
+      return { credential: { blob, expiresAt: null, refreshable: false }, account: { id: String(team), name: `Convex team ${team}` }, covers: SERVER_RESOURCES };
     }),
     // The team token is the installing app's, sealed in every organization's connection, so ending one's ends none.
     end: () => Effect.void,

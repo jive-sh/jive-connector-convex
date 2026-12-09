@@ -1,24 +1,24 @@
 {
   "$schema": "./package.schema.json",
-  "name": "jive-connector-backend-host-convex",
-  "description": "A Jive connector for managed Convex deployments, with sealed team credentials and short-lived deploy keys.",
-  "version": "0.1.3",
+  "name": "jive-connector-convex",
+  "description": "A Jive connector for Convex: the backend-host provider over a Convex team, with sealed team credentials and short-lived deploy keys.",
+  "version": "0.1.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "jive-connector-backend-host cicd get-config",
-    "jive:cicd:build": "jive-connector-backend-host cicd build",
-    "jive:cicd:audit": "jive-connector-backend-host cicd audit && bun test",
-    "jive:cicd:deploy:plan": "jive-connector-backend-host cicd deploy-plan",
-    "jive:cicd:upload-artifacts": "jive-connector-backend-host cicd upload-artifacts",
-    "jive:cicd:deploy": "jive-connector-backend-host cicd deploy",
-    "codegen": "jive-connector-backend-host codegen",
-    "dev": "jive-connector-backend-host dev"
+    "jive:cicd:get-config": "jive-connector cicd get-config",
+    "jive:cicd:build": "jive-connector cicd build",
+    "jive:cicd:audit": "jive-connector cicd audit && bun test",
+    "jive:cicd:deploy:plan": "jive-connector cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-connector cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-connector cicd deploy",
+    "codegen": "jive-connector codegen",
+    "dev": "jive-connector dev"
   },
   "dependencies": {
     "effect": "4.1.7",
-    "jive-abstract-connector": "0.8.1",
-    "jive-abstract-connector-backend-host": "0.1.3"
+    "jive-abstract-connector": "0.10.0",
+    "jive-abstract-resource-provider-backend-host": "0.1.0"
   },
   "peerDependencies": {
     "convex": "^1.48.0"

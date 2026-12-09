@@ -1,6 +1,6 @@
 import { defineApp } from "convex/server";
 import { v } from "convex/values";
-import backendHostConvex from "jive-connector-backend-host-convex/convex.config.js";
+import backendHostConvex from "jive-connector-convex/convex.config.js";
 
 const app = defineApp({
   env: {

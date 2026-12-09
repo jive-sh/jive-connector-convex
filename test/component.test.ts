@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { convexTest, type TestConvex } from "convex-test";
 import { makeFunctionReference } from "convex/server";
 import { Option } from "effect";
-import { blobOfCredential } from "../src/component/credential";
+import { SERVER_RESOURCES } from "../src/component/credential";
+import { blobOfCredential } from "../src/component/managedCredential";
 import schema from "../src/component/schema";
 import { TEAM, TOKEN, cloud, resetCloud, serveManagementApi } from "./fakeManagementApi";
 
@@ -29,7 +30,7 @@ let other: string;
 
 const run = (name: string, args: Record<string, unknown>) => t.action(makeFunctionReference<"action">(name), args);
 const connect = async (name: string) => {
-  const answer = await run("connection:connect", { organization: `org-${name}`, reach: [name], blob: blobFor(name, `https://${name}.convex.cloud`) });
+  const answer = await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: `org-${name}`, reach: [name], blob: blobFor(name, `https://${name}.convex.cloud`) });
   if (answer.status !== "connected") throw new Error(JSON.stringify(answer));
   return answer.connection as string;
 };
@@ -140,7 +141,7 @@ describe("the team token", () => {
 
   test("is not stored without a usable CONNECTION_KEY", async () => {
     process.env["CONNECTION_KEY"] = "";
-    expect(await run("connection:connect", { organization: "org-new", reach: ["new"], blob: blobFor("new", null) })).toMatchObject({ status: "refused" });
+    expect(await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: "org-new", reach: ["new"], blob: blobFor("new", null) })).toMatchObject({ status: "refused" });
   });
 
   test("is sent only over HTTPS or to 127.0.0.1", async () => {
@@ -156,7 +157,7 @@ describe("the team token", () => {
 
 test("an organization's owner may be given the right to create its server, and only its own", async () => {
   const caller = { holder: "account:a1", organization: "org-fresh" };
-  const connected = await run("connection:connect", { organization: "org-fresh", reach: ["fresh"], blob: blobFor("fresh", null) });
+  const connected = await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: "org-fresh", reach: ["fresh"], blob: blobFor("fresh", null) });
   await allow(connected.connection, caller.holder, [{ ...DEPLOY, instance: "fresh", permission: "administer" }]);
   const create = (name: string) => run("servers:create", { connection: connected.connection, caller, spec: { name, hosting: { kind: "managed", region: "aws-us-east-1" } } });
   for (const name of ["other", "jive-server", "FRESH"]) expect(await create(name)).toMatchObject({ status: "refused" });
@@ -165,23 +166,42 @@ test("an organization's owner may be given the right to create its server, and o
 });
 
 
-test("Convex OAuth connects only the existing recorded target and allocates nothing", async () => {
+test("Convex OAuth connects only with a team token for the existing recorded target and allocates nothing", async () => {
   const redirectUri = "https://jive-test.convex.site/connectors/oauth/callback";
   process.env.CONVEX_OAUTH_CLIENT_ID = "fixture-app";
   process.env.CONVEX_OAUTH_CLIENT_SECRET = "fixture-only";
   process.env.CONVEX_OAUTH_REDIRECT_URI = redirectUri;
   try {
     const connect = (serverUrl: string, redirect = redirectUri) => run("connection:connect", {
-      organization: "org-acme", reach: ["acme"], blob: JSON.stringify({
+      requested: [...SERVER_RESOURCES], organization: "org-acme", reach: ["acme"], blob: JSON.stringify({
         code: "fixture-code", verifier: "v".repeat(43), redirectUri: redirect,
         serverName: "acme", serverUrl, ownProject: "jive-server",
       }),
     });
     expect(await connect("https://other.convex.cloud")).toMatchObject({ status: "refused" });
     expect(await connect("https://acme.convex.cloud", "https://foreign.example/connectors/oauth/callback")).toMatchObject({ status: "refused" });
+    cloud.projectToken = true;
+    expect(await connect("https://acme.convex.cloud")).toMatchObject({ status: "refused" });
+    cloud.projectToken = false;
     expect(await connect("https://acme.convex.cloud")).toMatchObject({ status: "connected", connection: acme });
     expect(cloud.writes).toBe(0);
   } finally {
     for (const name of ENVIRONMENT.slice(2)) delete process.env[name];
   }
+});
+
+test("the server is the only offer and a legacy connection still serves it", async () => {
+  await t.run(async (ctx) => {
+    const rows = await ctx.db.query("connections").collect();
+    for (const row of rows) await ctx.db.patch(row._id, { resources: undefined });
+  });
+  const query = (name: string, args: Record<string, unknown>) => t.query(makeFunctionReference<"query">(name), args);
+  expect(await query("connection:offers", {})).toMatchObject([{ ...SERVER_RESOURCES[0], permissions: ["deploy", "administer"] }]);
+  expect(await query("connection:forOrganization", { organization: "org-acme" })).toMatchObject([{ connection: acme, resources: SERVER_RESOURCES }]);
+  expect(await query("connection:request", { requested: [] })).toMatchObject({ status: "refused" });
+  expect(await query("connection:request", { requested: [...SERVER_RESOURCES] })).toMatchObject({
+    status: "ready",
+    request: { scopes: [], parameters: {} },
+    warning: expect.stringContaining("Jive gets a token for the Convex team you choose"),
+  });
 });

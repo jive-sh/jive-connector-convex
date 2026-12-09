@@ -1,6 +1,6 @@
 import { defineConnector } from "jive-abstract-connector";
-import { backendHost } from "jive-abstract-connector-backend-host";
-import type { ManagedCredential } from "./credential";
+import { backendHost } from "jive-abstract-resource-provider-backend-host";
+import type { ManagedCredential } from "./managedCredential";
 import { CONVEX_MANAGEMENT_API_URL } from "./managementApi/impl";
 import { convexSystem } from "./system";
 

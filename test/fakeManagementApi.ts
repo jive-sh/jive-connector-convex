@@ -31,6 +31,7 @@ export const cloud = {
   /** Part of a path whose calls are answered with an error. */
   failing: undefined as string | undefined,
   notJson: false,
+  projectToken: false,
   /** How many calls would have changed something. */
   writes: 0,
 };
@@ -42,7 +43,7 @@ const addServer = (slug: string, id: number) => {
 
 /** The installing app's own project, as in production, and two organizations' servers. */
 export function resetCloud(): void {
-  Object.assign(cloud, { projects: [], deployments: [], deployKeys: [], failing: undefined, notJson: false, writes: 0 });
+  Object.assign(cloud, { projects: [], deployments: [], deployKeys: [], failing: undefined, notJson: false, projectToken: false, writes: 0 });
   addServer("jive-server", 1);
   addServer("acme", 2);
   addServer("other", 3);
@@ -62,7 +63,9 @@ export const serveManagementApi = () => Bun.serve({
     if (request.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ message: LEAK }, { status: 401 });
     if (cloud.notJson) return new Response(`<html>${LEAK}</html>`);
     if (cloud.failing !== undefined && path.includes(cloud.failing)) return Response.json({ message: LEAK }, { status: 500 });
-    if (path === "/token_details") return Response.json({ type: "teamToken", teamId: TEAM });
+    if (path === "/token_details") return Response.json(cloud.projectToken
+      ? { type: "projectToken", projectId: 2 }
+      : { type: "teamToken", teamId: TEAM });
     const found = path.match(/^\/teams\/(\d+)\/projects\/([^/]+)$/);
     if (found !== null) {
       const project = cloud.projects.find(({ team, slug }) => String(team) === found[1] && slug === decodeURIComponent(found[2]!));

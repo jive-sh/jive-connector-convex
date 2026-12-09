@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Effect, Option, Result, pipe } from "effect";
-import { blobOfCredential, type ManagedCredential } from "../src/component/credential";
+import { SERVER_RESOURCES } from "../src/component/credential";
+import { blobOfCredential, type ManagedCredential } from "../src/component/managedCredential";
 import { DEPLOY_KEY_LIFETIME_MS } from "../src/component/managementApi/impl";
 import { convexSystem } from "../src/component/system";
 import { LEAK, TEAM, TOKEN, cloud, resetCloud, serveManagementApi } from "./fakeManagementApi";
@@ -172,7 +173,7 @@ describe("a failure", () => {
   test("to read a credential this connector didn't store never repeats it", async () => {
     const blob = JSON.stringify({ teamToken: "leaked-blob-secret" });
     expect(() => system().tokenOf(blob)).toThrow(/^not a credential this connector stored$/);
-    const answer = JSON.stringify(await run(system().exchange({ blob })));
+    const answer = JSON.stringify(await run(system().exchange({ requested: SERVER_RESOURCES, blob })));
     expect(answer).toContain("SystemFailure");
     expect(answer).not.toContain("leaked-blob-secret");
   });
@@ -185,11 +186,11 @@ describe("a failure", () => {
 describe("connecting", () => {
   test("takes a token of the recorded team, and keeps the blob as given", async () => {
     const blob = blobOfCredential(credential);
-    expect(await run(system().exchange({ blob }))).toEqual({ credential: { blob, expiresAt: null, refreshable: false }, account: { id: "4242", name: "Convex team 4242" } });
+    expect(await run(system().exchange({ requested: SERVER_RESOURCES, blob }))).toEqual({ credential: { blob, expiresAt: null, refreshable: false }, account: { id: "4242", name: "Convex team 4242" }, covers: SERVER_RESOURCES });
   });
   test("refuses a token of another team, and one Convex refuses", async () => {
     for (const changes of [{ team: TEAM + 1 }, { teamToken: "stale-secret-token" }]) {
-      expect(await run(system().exchange({ blob: blobOfCredential({ ...credential, ...changes }) }))).toEqual({ failed: { _tag: "SystemFailure", message: expect.any(String) } });
+      expect(await run(system().exchange({ requested: SERVER_RESOURCES, blob: blobOfCredential({ ...credential, ...changes }) }))).toEqual({ failed: { _tag: "SystemFailure", message: expect.any(String) } });
     }
   });
 });
