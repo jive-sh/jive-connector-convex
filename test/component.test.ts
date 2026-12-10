@@ -5,23 +5,29 @@ import { Option } from "effect";
 import { SERVER_RESOURCES } from "../src/component/credential";
 import { blobOfCredential } from "../src/component/managedCredential";
 import schema from "../src/component/schema";
-import { TEAM, TOKEN, cloud, resetCloud, serveManagementApi } from "./fakeManagementApi";
+import { REFUSALS } from "../src/component/signIn";
+import {
+  CLIENT_ID, DEVICE_CODE, OTHER_TEAM, TEAM, TOKEN, USER_CODE, VERIFICATION_URL,
+  cloud, formsTo, issuedTokens, liveTokens, resetCloud, secrets, serveManagementApi,
+} from "./fakeManagementApi";
 
 /** The component's own functions on an in-memory Convex: the check in front of Convex's API, and that API's fake behind it. */
 
 const modules = {
   "/convex/_generated/api.js": async () => ({}),
   "/convex/connection.ts": () => import("../src/component/connection"),
+  "/convex/deviceSignIn.ts": () => import("../src/component/deviceSignIn"),
   "/convex/servers.ts": () => import("../src/component/servers"),
 };
-const ENVIRONMENT = ["CONNECTION_KEY", "CONVEX_MANAGEMENT_API_URL", "CONVEX_OAUTH_CLIENT_ID", "CONVEX_OAUTH_CLIENT_SECRET", "CONVEX_OAUTH_REDIRECT_URI"] as const;
+const ENVIRONMENT = ["CONNECTION_KEY", "CONVEX_MANAGEMENT_API_URL", "CONVEX_AUTH_URL", "CONVEX_CLOUD_URL"] as const;
 const before = new Map(ENVIRONMENT.map((name) => [name, process.env[name]]));
 
 const DEPLOYER = { holder: "repository:r1", organization: "org-acme" };
 const JOB = { repository: { id: "r1", owner: "acme", name: "acme-organization" }, environment: "latest", step: "deploy", idToken: null };
 const DEPLOY = { resourceType: "server", instance: "acme", permission: "deploy" };
+/** A credential the installing app writes from its own records: its own team token, which it never asks to be ended. */
 const blobFor = (name: string, url: string | null) =>
-  blobOfCredential({ teamToken: TOKEN, team: TEAM, serverName: name, maybeServerUrl: Option.fromNullOr(url), ownProject: "jive-server" });
+  blobOfCredential({ teamToken: TOKEN, team: TEAM, serverName: name, maybeServerUrl: Option.fromNullOr(url), ownProject: "jive-server", endable: false });
 
 let api: ReturnType<typeof serveManagementApi>;
 let t: TestConvex<typeof schema>;
@@ -30,7 +36,7 @@ let other: string;
 
 const run = (name: string, args: Record<string, unknown>) => t.action(makeFunctionReference<"action">(name), args);
 const connect = async (name: string) => {
-  const answer = await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: `org-${name}`, reach: [name], blob: blobFor(name, `https://${name}.convex.cloud`) });
+  const answer = await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: `org-${name}`, reach: [name], blob: blobFor(name, `https://d-${name}.convex.cloud`) });
   if (answer.status !== "connected") throw new Error(JSON.stringify(answer));
   return answer.connection as string;
 };
@@ -40,6 +46,7 @@ const allow = (connection: string, holder: string, grants: ReadonlyArray<typeof 
 const organizationOf = (connection: string) => connection === acme ? "org-acme" : connection === other ? "org-other" : "org-fresh";
 const issue = (input: { readonly connection?: string; readonly caller?: typeof DEPLOYER; readonly grant?: typeof DEPLOY; readonly job?: Partial<typeof JOB> } = {}) =>
   run("connection:issue", { connection: input.connection ?? acme, caller: input.caller ?? DEPLOYER, grant: input.grant ?? DEPLOY, job: { ...JOB, ...input.job } });
+const connectionsOf = (organization: string) => t.run(async (ctx) => (await ctx.db.query("connections").collect()).filter((one) => one.organization === organization));
 
 beforeAll(() => { api = serveManagementApi(); });
 afterAll(() => {
@@ -50,9 +57,13 @@ beforeEach(async () => {
   resetCloud();
   process.env["CONNECTION_KEY"] = `1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(7)))}`;
   process.env["CONVEX_MANAGEMENT_API_URL"] = `http://127.0.0.1:${api.port}`;
+  process.env["CONVEX_AUTH_URL"] = `http://127.0.0.1:${api.port}`;
+  // The deployment the component runs on, as Convex names it to every function: acme's server.
+  process.env["CONVEX_CLOUD_URL"] = "https://d-acme.convex.cloud";
   t = convexTest(schema, modules);
   acme = await connect("acme");
   other = await connect("other");
+  cloud.seen = [];
 });
 
 describe("a deploy job", () => {
@@ -78,7 +89,7 @@ describe("a deploy job", () => {
     expect(cloud.deployKeys).toEqual([]);
   });
 
-  test("with a grant on every server gets a key for one, never for the installing app's", async () => {
+  test("with a grant on every server gets a key for one, never for Jive's own", async () => {
     await allow(acme, DEPLOYER.holder, [{ ...DEPLOY, instance: "*" }]);
     for (const instance of ["*", "other", "jive-server", "acme/other", "acme%2fother", "acme ", "../acme", ""]) expect(await issue({ grant: { ...DEPLOY, instance } })).toMatchObject({ status: "refused" });
     expect(await issue()).toMatchObject({ status: "issued" });
@@ -132,9 +143,11 @@ describe("the team token", () => {
     expect(await issue()).toMatchObject({ status: "issued" });
   });
 
-  test("outlives a disconnect, since every organization's connection seals the same one", async () => {
+  test("an installing app wrote outlives a disconnect, since every organization's connection seals the same one", async () => {
     await allow(other, "repository:r9", [{ ...DEPLOY, instance: "other" }]);
     expect(await run("connection:disconnect", { connection: acme, organization: "org-acme" })).toMatchObject({ status: "disconnected" });
+    expect(cloud.live.has(TOKEN)).toBe(true);
+    expect(cloud.seen.filter(({ path }) => path.endsWith("/delete_access_token"))).toEqual([]);
     expect(await issue({ connection: other, caller: { holder: "repository:r9", organization: "org-other" }, grant: { ...DEPLOY, instance: "other" } })).toMatchObject({ status: "issued" });
     expect(await issue()).toMatchObject({ status: "refused" });
   });
@@ -162,32 +175,220 @@ test("an organization's owner may be given the right to create its server, and o
   const create = (name: string) => run("servers:create", { connection: connected.connection, caller, spec: { name, hosting: { kind: "managed", region: "aws-us-east-1" } } });
   for (const name of ["other", "jive-server", "FRESH"]) expect(await create(name)).toMatchObject({ status: "refused" });
   expect(cloud.writes).toBe(0);
-  expect(await create("fresh")).toMatchObject({ status: "ready", resource: { id: "fresh", url: "https://fresh.convex.cloud" } });
+  expect(await create("fresh")).toMatchObject({ status: "ready", resource: { id: "fresh", url: "https://d-fresh.convex.cloud" } });
 });
 
+describe("the Convex CLI's device sign-in", () => {
+  const OWNER = "owner";
+  /** What an organization's server hands poll: its organization, reaching the GitHub owner of its repositories. */
+  const usesOf = (organization: string) => [{ organization, reach: [`${organization}-github-owner`] }];
+  const start = (organization = "acme") => run("deviceSignIn:start", { owner: OWNER, organization, requested: [...SERVER_RESOURCES] });
+  const poll = (requestId: string, organization = "acme") => run("deviceSignIn:poll", { owner: OWNER, requestId, organization, uses: usesOf(organization) });
+  const permitPoll = () => t.run(async ({ db }) => {
+    const row = await db.query("deviceSignIns").withIndex("by_owner", (q) => q.eq("owner", OWNER)).unique();
+    if (row?.state.status !== "waiting") throw new Error("Expected a waiting sign-in");
+    await db.patch(row._id, { state: { ...row.state, pollAt: Date.now() - 1 } });
+  });
+  /** A sign-in the person approves at once. */
+  const signIn = async (organization = "acme") => {
+    const begun = await start(organization);
+    if (begun.status !== "started") throw new Error(JSON.stringify(begun));
+    await permitPoll();
+    cloud.device = "approved";
+    return await poll(begun.requestId, organization);
+  };
+  const refusedFor = (code: keyof typeof REFUSALS) => ({ status: "refused", reason: `connecting failed: ${REFUSALS[code]}` });
+  const minted = () => liveTokens("team").filter(({ secret }) => secret !== TOKEN);
+  const callsTo = (ending: string) => cloud.seen.filter(({ path }) => path.endsWith(ending));
 
-test("Convex OAuth connects only with a team token for the existing recorded target and allocates nothing", async () => {
-  const redirectUri = "https://jive-test.convex.site/connectors/oauth/callback";
-  process.env.CONVEX_OAUTH_CLIENT_ID = "fixture-app";
-  process.env.CONVEX_OAUTH_CLIENT_SECRET = "fixture-only";
-  process.env.CONVEX_OAUTH_REDIRECT_URI = redirectUri;
-  try {
-    const connect = (serverUrl: string, redirect = redirectUri) => run("connection:connect", {
-      requested: [...SERVER_RESOURCES], organization: "org-acme", reach: ["acme"], blob: JSON.stringify({
-        code: "fixture-code", verifier: "v".repeat(43), redirectUri: redirect,
-        serverName: "acme", serverUrl, ownProject: "jive-server",
-      }),
-    });
-    expect(await connect("https://other.convex.cloud")).toMatchObject({ status: "refused" });
-    expect(await connect("https://acme.convex.cloud", "https://foreign.example/connectors/oauth/callback")).toMatchObject({ status: "refused" });
-    cloud.projectToken = true;
-    expect(await connect("https://acme.convex.cloud")).toMatchObject({ status: "refused" });
-    cloud.projectToken = false;
-    expect(await connect("https://acme.convex.cloud")).toMatchObject({ status: "connected", connection: acme });
-    expect(cloud.writes).toBe(0);
-  } finally {
-    for (const name of ENVIRONMENT.slice(2)) delete process.env[name];
-  }
+  test("shows Convex's page and code, keeps the device code sealed, and once approved seals a team token and deletes the personal one", async () => {
+    const begun = await start();
+    expect(begun).toMatchObject({ status: "started", userCode: USER_CODE, verificationUrl: VERIFICATION_URL, verificationUrlComplete: `${VERIFICATION_URL}?user_code=${USER_CODE}`, pollAfterMs: 5000 });
+    expect(formsTo("/oauth2/device_authorization")).toEqual([{ client_id: CLIENT_ID, scope: "openid" }]);
+    expect(JSON.stringify(begun)).not.toContain(DEVICE_CODE);
+    expect(JSON.stringify(await t.run(({ db }) => db.query("deviceSignIns").collect()))).not.toContain(DEVICE_CODE);
+
+    expect(await poll(begun.requestId)).toMatchObject({ status: "pending" });
+    expect(formsTo("/oauth2/token")).toEqual([]);
+    await permitPoll();
+    expect(await poll(begun.requestId)).toEqual({ status: "pending", pollAfterMs: 5000 });
+    await permitPoll();
+    cloud.device = "slow_down";
+    expect(await poll(begun.requestId)).toEqual({ status: "pending", pollAfterMs: 10000 });
+    expect(formsTo("/oauth2/token")).toEqual([1, 2].map(() => ({ client_id: CLIENT_ID, grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: DEVICE_CODE })));
+    expect(issuedTokens("personal")).toEqual([]);
+
+    await permitPoll();
+    cloud.device = "approved";
+    const signedInAt = Date.now();
+    const connected = await poll(begun.requestId);
+    expect(connected).toMatchObject({ status: "connected", account: `Convex team ${TEAM}` });
+    expect(await poll(begun.requestId)).toEqual(connected);
+
+    // The device's token made one personal token, which made one team token with no expiry, and was then deleted.
+    const [device] = issuedTokens("device");
+    const [personal] = issuedTokens("personal");
+    expect(issuedTokens("personal")).toHaveLength(1);
+    expect(liveTokens("personal")).toEqual([]);
+    expect(personal!.expiresAt).toBeGreaterThanOrEqual(signedInAt + 35 * 60 * 1000);
+    expect(personal!.expiresAt).toBeLessThanOrEqual(Date.now() + 35 * 60 * 1000);
+    expect(minted()).toEqual([expect.objectContaining({ team: TEAM, expiresAt: null, name: expect.stringMatching(/^jive-acme-/) })]);
+    expect(callsTo("/create_personal_access_token").map(({ authorization }) => authorization)).toEqual([`Bearer ${device!.secret}`]);
+    expect(callsTo("/create_access_token").map(({ authorization, body }) => ({ authorization, body: JSON.parse(body) }))).toEqual([
+      { authorization: `Bearer ${personal!.secret}`, body: { name: minted()[0]!.name } },
+    ]);
+    expect(callsTo("/delete_personal_access_token").map(({ authorization, body }) => ({ authorization, body: JSON.parse(body) }))).toEqual([
+      { authorization: `Bearer ${personal!.secret}`, body: { id: personal!.secret } },
+    ]);
+
+    // The connection is the organization's, reaches its one server, and holds no token where it can be read.
+    const [stored] = await connectionsOf("acme");
+    expect(stored).toMatchObject({ _id: connected.connectionId, reach: ["acme"], account: { id: String(TEAM), name: `Convex team ${TEAM}` }, resources: SERVER_RESOURCES, expiresAt: null, refreshable: false });
+    for (const secret of secrets()) {
+      expect(JSON.stringify(await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), signIns: await ctx.db.query("deviceSignIns").collect() })))).not.toContain(secret);
+      expect(JSON.stringify(connected)).not.toContain(secret);
+    }
+
+    // Its team token serves a deploy job as before: the key is made with that token, for acme's deployment.
+    const caller = { holder: DEPLOYER.holder, organization: "acme" };
+    await allow(connected.connectionId, caller.holder, [DEPLOY], "acme");
+    expect(await issue({ connection: connected.connectionId, caller })).toMatchObject({ status: "issued", variables: { CONVEX_DEPLOY_KEY: "prod:d-acme|key-1" } });
+    expect(callsTo("/create_deploy_key").map(({ authorization }) => authorization)).toEqual([`Bearer ${minted()[0]!.secret}`]);
+    expect(cloud.projects.map(({ slug }) => slug)).toEqual(["jive-server", "acme", "other", "elsewhere"]);
+  });
+
+  test("refuses a server whose deployment is in another team than the organization's project, and deletes every token it made", async () => {
+    process.env["CONVEX_CLOUD_URL"] = "https://d-elsewhere.convex.cloud";
+    expect(await signIn()).toEqual(refusedFor("notTheServersTeam"));
+    expect(issuedTokens("team").filter(({ secret }) => secret !== TOKEN).map(({ team }) => team)).toEqual([OTHER_TEAM]);
+    expect(minted()).toEqual([]);
+    expect(issuedTokens("personal")).toHaveLength(1);
+    expect(liveTokens("personal")).toEqual([]);
+    expect(await connectionsOf("acme")).toEqual([]);
+  });
+
+  test("refuses a server the account that signed in can't see, makes no team token, and deletes the personal one", async () => {
+    cloud.memberOf = [OTHER_TEAM];
+    expect(await signIn()).toEqual(refusedFor("serverUnseen"));
+    expect(issuedTokens("team").filter(({ secret }) => secret !== TOKEN)).toEqual([]);
+    expect(issuedTokens("personal")).toHaveLength(1);
+    expect(liveTokens("personal")).toEqual([]);
+    expect(await connectionsOf("acme")).toEqual([]);
+  });
+
+  test("deletes the personal token even when Convex won't make the team token", async () => {
+    cloud.failing = "create_access_token";
+    expect(await signIn()).toEqual(refusedFor("noTeamToken"));
+    expect(minted()).toEqual([]);
+    expect(issuedTokens("personal")).toHaveLength(1);
+    expect(liveTokens("personal")).toEqual([]);
+    expect(await connectionsOf("acme")).toEqual([]);
+  });
+
+  test("ends the sign-in and deletes the team token when Convex won't delete the personal one", async () => {
+    cloud.failing = "delete_personal_access_token";
+    expect(await signIn()).toEqual(refusedFor("personalTokenKept"));
+    expect(issuedTokens("team").filter(({ secret }) => secret !== TOKEN)).toHaveLength(1);
+    expect(minted()).toEqual([]);
+    expect(liveTokens("personal")).toEqual([expect.objectContaining({ expiresAt: expect.any(Number) })]);
+    expect(await connectionsOf("acme")).toEqual([]);
+  });
+
+  test.each([
+    { convexAnswer: "access_denied", expected: { status: "denied", reason: REFUSALS.denied } },
+    { convexAnswer: "expired_token", expected: { status: "expired" } },
+  ] as const)("reports Convex's $convexAnswer as $expected.status, and makes no token", async ({ convexAnswer, expected }) => {
+    const begun = await start();
+    await permitPoll();
+    cloud.device = convexAnswer;
+    expect(await poll(begun.requestId)).toEqual(expected);
+    expect(await poll(begun.requestId)).toEqual(expected);
+    expect(cloud.issued).toEqual([]);
+    expect(await connectionsOf("acme")).toEqual([]);
+  });
+
+  test("refuses a server outside Convex's cloud before Convex is asked for a token", async () => {
+    for (const address of ["https://convex.example.com", "https://d-acme.convex.cloud/", "http://d-acme.convex.cloud", "https://d-acme.convex.site"]) {
+      process.env["CONVEX_CLOUD_URL"] = address;
+      expect(await signIn()).toEqual(refusedFor("notACloudServer"));
+    }
+    expect(formsTo("/oauth2/token")).toEqual([]);
+    expect(cloud.issued).toEqual([]);
+  });
+
+  test("refuses to sign in as Jive's own server, before Convex is asked for a token", async () => {
+    process.env["CONVEX_CLOUD_URL"] = "https://d-jive-server.convex.cloud";
+    expect(await signIn("jive-server")).toEqual(refusedFor("ownProject"));
+    expect(cloud.issued).toEqual([]);
+  });
+
+  test("deletes the team token it replaces, and the one it holds when disconnected", async () => {
+    const first = await signIn();
+    const [firstToken] = minted();
+    const second = await signIn();
+    expect(second).toMatchObject({ status: "connected", connectionId: first.connectionId });
+    expect(minted()).toEqual([expect.objectContaining({ team: TEAM })]);
+    expect(minted()[0]!.secret).not.toBe(firstToken!.secret);
+    expect(await run("connection:disconnect", { connection: first.connectionId, organization: "acme" })).toEqual({ status: "disconnected" });
+    expect(minted()).toEqual([]);
+    expect(liveTokens("personal")).toEqual([]);
+    expect(await connectionsOf("acme")).toEqual([]);
+  });
+
+  test("keeps the connection when Convex won't delete its team token, so disconnecting can be tried again", async () => {
+    await signIn();
+    const [stored] = await connectionsOf("acme");
+    cloud.failing = "delete_access_token";
+    expect(await run("connection:disconnect", { connection: stored!._id, organization: "acme" })).toMatchObject({ status: "refused" });
+    expect(await connectionsOf("acme")).toHaveLength(1);
+    cloud.failing = undefined;
+    expect(await run("connection:disconnect", { connection: stored!._id, organization: "acme" })).toEqual({ status: "disconnected" });
+    expect(minted()).toEqual([]);
+  });
+
+  test("refuses a page that isn't on Convex's sign-in server", async () => {
+    cloud.verificationUrl = "https://auth.example.test/activate";
+    expect(await start()).toMatchObject({ status: "refused" });
+    expect(await t.run(({ db }) => db.query("deviceSignIns").collect())).toEqual([]);
+  });
+
+  /** Another origin that reaches the same fake, so a request sent there would show in what the fake saw. */
+  const elsewhere = () => `http://localhost:${api.port}`;
+  const discoveries: ReadonlyArray<{ readonly name: string; readonly discovery: () => Record<string, string> }> = [
+    { name: "another issuer", discovery: () => ({ issuer: "https://auth.convex.dev" }) },
+    { name: "a device endpoint on another server", discovery: () => ({ device_authorization_endpoint: `${elsewhere()}/oauth2/device_authorization` }) },
+    { name: "a token endpoint on another server", discovery: () => ({ token_endpoint: `${elsewhere()}/oauth2/token` }) },
+  ];
+  test.each(discoveries)("refuses a discovery document naming $name, and sends it nothing", async ({ discovery }) => {
+    cloud.discovery = discovery();
+    expect(await start()).toMatchObject({ status: "refused" });
+    expect(cloud.seen.map(({ path }) => path)).toEqual(["/.well-known/openid-configuration"]);
+  });
+
+  test("sends a device code only over HTTPS or to 127.0.0.1", async () => {
+    // The fake answers at this address too, so only the check on the address can refuse it.
+    process.env["CONVEX_AUTH_URL"] = `http://localhost:${api.port}`;
+    expect(await start()).toMatchObject({ status: "refused" });
+    expect(cloud.seen).toEqual([]);
+  });
+
+  test("writes no token, code or device token to the logs, through a sign-in, a refused one and a disconnect", async () => {
+    const written: Array<string> = [];
+    const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+    const originals = methods.map((name) => ({ name, original: console[name] }));
+    for (const name of methods) console[name] = (...args: Array<unknown>) => { written.push(args.map((one) => typeof one === "string" ? one : JSON.stringify(one) ?? String(one)).join(" ")); };
+    try {
+      const connected = await signIn();
+      cloud.failing = "create_access_token";
+      await signIn("other");
+      cloud.failing = undefined;
+      await run("connection:disconnect", { connection: connected.connectionId, organization: "acme" });
+    } finally {
+      for (const { name, original } of originals) console[name] = original;
+    }
+    expect(issuedTokens("personal")).toHaveLength(2);
+    for (const secret of secrets()) expect(written.join("\n")).not.toContain(secret);
+  });
 });
 
 test("the server is the only offer and a legacy connection still serves it", async () => {
@@ -201,7 +402,7 @@ test("the server is the only offer and a legacy connection still serves it", asy
   expect(await query("connection:request", { requested: [] })).toMatchObject({ status: "refused" });
   expect(await query("connection:request", { requested: [...SERVER_RESOURCES] })).toMatchObject({
     status: "ready",
-    request: { scopes: [], parameters: {} },
-    warning: expect.stringContaining("Jive gets a token for the Convex team you choose"),
+    request: { scopes: ["openid"], parameters: {} },
+    warning: expect.stringContaining("Jive gets a token for the Convex team that holds this organization's server"),
   });
 });

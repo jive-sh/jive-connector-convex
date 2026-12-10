@@ -1,18 +1,27 @@
 import { defineConnector } from "jive-abstract-connector";
 import { backendHost } from "jive-abstract-resource-provider-backend-host";
+import { CONVEX_AUTH_URL } from "../oauth-app";
 import type { ManagedCredential } from "./managedCredential";
 import { CONVEX_MANAGEMENT_API_URL } from "./managementApi/impl";
 import { convexSystem } from "./system";
 
-/** Convex's Management API, or a test's on this machine: the team token is sent nowhere else in the clear. */
-function managementApiUrl(): string {
-  const url = process.env["CONVEX_MANAGEMENT_API_URL"] ?? CONVEX_MANAGEMENT_API_URL;
-  if (!/^https:\/\//.test(url) && !/^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(url)) throw new Error("CONVEX_MANAGEMENT_API_URL is neither HTTPS nor on this machine");
+/** Convex's own address, or a test's on this machine: a token or device code is sent nowhere else in the clear. */
+function addressOf(variable: "CONVEX_MANAGEMENT_API_URL" | "CONVEX_AUTH_URL", convexOwn: string): string {
+  const url = process.env[variable] ?? convexOwn;
+  if (!/^https:\/\//.test(url) && !/^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(url)) throw new Error(`${variable} is neither HTTPS nor on this machine`);
   return url;
 }
 
-/** The system's code is in system.ts; the functions are in connection.ts and one file per resource type. */
+const convex = convexSystem({
+  managementApiUrl: () => addressOf("CONVEX_MANAGEMENT_API_URL", CONVEX_MANAGEMENT_API_URL),
+  authUrl: () => addressOf("CONVEX_AUTH_URL", CONVEX_AUTH_URL),
+});
+
+/** Starts the Convex CLI's device sign-in, for `deviceSignIn.ts`. */
+export const startConvexDevice = convex.startDevice;
+
+/** The system's code is in system.ts; the functions are in connection.ts, deviceSignIn.ts and one file per resource type. */
 export const connector: ReturnType<typeof defineConnector<readonly [typeof backendHost], ManagedCredential>> = defineConnector({
   providers: [backendHost],
-  system: convexSystem({ managementApiUrl }),
+  system: convex,
 });

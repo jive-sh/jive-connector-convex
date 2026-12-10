@@ -1,12 +1,16 @@
-import { Effect, Option, Result, pipe } from "effect";
+import { Effect, Match, Option, Result, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
-import type { ConnectorSystem, SystemFailure } from "jive-abstract-connector";
+import type { ConnectorSystem, DeviceCodeGrant, SystemFailure } from "jive-abstract-connector";
 import type { backendHost } from "jive-abstract-resource-provider-backend-host";
-import { credentialFor, SERVER_RESOURCES, teamOAuthScopes } from "./credential";
+import { DEVICE_SCOPE } from "../oauth-app";
+import { convexIdentity } from "../identity";
+import { credentialFor, SERVER_RESOURCES } from "./credential";
 import { blobOfCredential, credentialOfBlob, type ManagedCredential } from "./managedCredential";
 import { ManagementApi, ManagementRequestFailed, type ConvexCloudDeployment } from "./managementApi/interface";
 import { managementApiLayer } from "./managementApi/impl";
-import { exchangeOAuth, oauthCallback } from "./oauth";
+import { OAuthServer } from "./oauthServer/interface";
+import { oauthServerLayer } from "./oauthServer/impl";
+import { REFUSALS, SignInRefused, deploymentNameOf, deviceSignInOfBlob, refusedBySignInServer, teamTokenFor, type DeviceSignIn } from "./signIn";
 
 /** Where a new managed deployment is created. */
 const REGIONS = ["aws-us-east-1"];
@@ -20,6 +24,12 @@ const refused = (reason: string): Refusal => ({ status: "refused", reason });
 
 const systemFailure = (message: string): SystemFailure => ({ _tag: "SystemFailure", message });
 
+/** A refused sign-in says why in the connector's declared words, by its code; any other failure in its own message. */
+const failureOf = (error: ManagementRequestFailed | SignInRefused): SystemFailure => Match.valueTags(error, {
+  SignInRefused: ({ code }) => ({ ...systemFailure(REFUSALS[code]), code }),
+  ManagementRequestFailed: ({ message }) => systemFailure(message),
+});
+
 /** A managed server as Convex has it: the organization's own project's production deployment. */
 interface ManagedServer {
   readonly status: "server";
@@ -28,7 +38,7 @@ interface ManagedServer {
 
 /** Why the credential doesn't cover the id; none when it does. */
 function refusalOfId(credential: ManagedCredential, id: string): Option.Option<Refusal> {
-  if (id === credential.ownProject) return Option.some(refused("this server's own project is no organization's"));
+  if (id === credential.ownProject) return Option.some(refused("Jive's own server's project is no organization's"));
   if (id !== credential.serverName) return Option.some(refused(`the connection is for another server than "${id}"`));
   return Option.none();
 }
@@ -56,8 +66,8 @@ function* findServer(credential: ManagedCredential): Effect.fn.Return<Option.Opt
 
 /**
  * The deployment a deploy key may be made for, or why none may: the token is still of the recorded team, the project is
- * the organization's, its production deployment is the one recorded and the one the grant pins, and it isn't the
- * installing app's own. Reads only.
+ * the organization's, its production deployment is the one recorded and the one the grant pins, and it isn't Jive's own
+ * server's. Reads only.
  */
 function* mintableServer(input: {
   readonly credential: ManagedCredential;
@@ -77,8 +87,8 @@ function* mintableServer(input: {
   if (!matchesDeploymentPins(deployment.value, immutableIds)) return refused(`the production deployment of "${id}" is not the one the grant names`);
   const ownDeployments = yield* productionDeploymentsOf(credential, credential.ownProject);
   // Not found means it can't be told apart, so no key.
-  if (ownDeployments.length === 0) return refused("this server's own deployment could not be found, so no deployment can be told apart from it");
-  if (ownDeployments.some(({ name }) => name === deployment.value.name)) return refused("this server's own deployment is no organization's");
+  if (ownDeployments.length === 0) return refused("Jive's own server's deployment could not be found, so no deployment can be told apart from it");
+  if (ownDeployments.some(({ name }) => name === deployment.value.name)) return refused("Jive's own server's deployment is no organization's");
   return { status: "server", deployment: deployment.value };
 }
 
@@ -127,46 +137,101 @@ function* issueDeployKey(input: {
   return { status: "issued" as const, variables: { CONVEX_DEPLOY_KEY: deployKey }, expiresAt };
 }
 
-/** The Convex system, against the Management API at the address `managementApiUrl` answers when a call is made. */
-export function convexSystem(input: { readonly managementApiUrl: () => string }): ConnectorSystem<readonly [typeof backendHost], ManagedCredential> {
+/**
+ * Connects by the Convex CLI's device sign-in: a team access token for the team that holds the organization's server,
+ * then the same checks every later call makes: the token is a team token of that team, and the team holds the
+ * organization's project whose production deployment is the server. A token that fails them is deleted.
+ */
+function* connectByDevice(brought: DeviceSignIn): Effect.fn.Return<ManagedCredential, SignInRefused, ManagementApi | OAuthServer> {
+  const { deviceCode, serverName, serverUrl, ownProject } = brought;
+  if (serverName === ownProject) return yield* Effect.fail(new SignInRefused({ code: "ownProject" }));
+  const deployment = deploymentNameOf(serverUrl);
+  if (Option.isNone(deployment)) return yield* Effect.fail(new SignInRefused({ code: "notACloudServer" }));
+  const { team, teamToken } = yield* teamTokenFor({ deviceCode, deployment: deployment.value, serverName });
+  const credential: ManagedCredential = { teamToken, team, serverName, ownProject, maybeServerUrl: Option.some(serverUrl), endable: true };
+  const api = yield* ManagementApi;
+  const checked = yield* Effect.result(Effect.gen(function* () {
+    return (yield* api.teamOfToken(teamToken)) === team && Option.isSome(yield* findServer(credential));
+  }));
+  if (Result.isSuccess(checked) && checked.success) return credential;
+  yield* Effect.ignore(Effect.gen(() => api.deleteTeamAccessToken({ token: teamToken, team })));
+  return yield* Effect.fail(new SignInRefused({ code: Result.isSuccess(checked) ? "notTheServersTeam" : "convexUnusable" }));
+}
+
+/** The Convex system, and the start of its device sign-in, which `defineConnector`'s system has no place for. */
+export type ConvexSystem = ConnectorSystem<readonly [typeof backendHost], ManagedCredential> & {
+  /** Asks Convex's sign-in server for a device code, as the Convex CLI does. */
+  readonly startDevice: () => Effect.Effect<DeviceCodeGrant, SystemFailure>;
+};
+
+/**
+ * The Convex system, against the Management API at the address `managementApiUrl` answers and the sign-in server at the
+ * address `authUrl` answers, each when a call is made. No call follows a redirect, so a token reaches only the server
+ * it was sent to.
+ */
+export function convexSystem(input: { readonly managementApiUrl: () => string; readonly authUrl: () => string }): ConvexSystem {
+  const overHttp = <A, E, R>(effect: Effect.Effect<A, E, R>) => pipe(
+    effect,
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+  );
   const withApi = <A>(body: () => Effect.fn.Return<A, ManagementRequestFailed, ManagementApi>): Effect.Effect<A, SystemFailure> => Effect.suspend(() => pipe(
     Effect.gen(body),
-    Effect.mapError(({ message }) => systemFailure(message)),
+    Effect.mapError(failureOf),
     Effect.provide(managementApiLayer(input.managementApiUrl())),
-    Effect.provide(FetchHttpClient.layer),
+    overHttp,
+  ));
+  const withSignIn = <A>(body: () => Effect.fn.Return<A, ManagementRequestFailed | SignInRefused, ManagementApi | OAuthServer>): Effect.Effect<A, SystemFailure> => Effect.suspend(() => pipe(
+    Effect.gen(body),
+    Effect.mapError(failureOf),
+    Effect.provide(managementApiLayer(input.managementApiUrl())),
+    Effect.provide(oauthServerLayer(input.authUrl())),
+    overHttp,
   ));
   return {
-    system: "convex",
-    refusals: {},
+    system: convexIdentity.system,
+    refusals: REFUSALS,
     legacyResources: SERVER_RESOURCES,
     credentialFor: (input) => ({
-      request: { scopes: [...teamOAuthScopes], parameters: {} },
+      // What the device sign-in asks Convex's sign-in server for; the team token comes after, from the Management API.
+      request: { scopes: [DEVICE_SCOPE], parameters: {} },
       warning: credentialFor(input).warning,
+    }),
+    startDevice: () => withSignIn(function* () {
+      const oauth = yield* OAuthServer;
+      const started = yield* pipe(Effect.gen(() => oauth.startDeviceAuthorization()), Effect.mapError(refusedBySignInServer));
+      const { maybeVerificationUrlComplete, ...grant } = started;
+      return Option.match(maybeVerificationUrlComplete, {
+        onNone: (): DeviceCodeGrant => grant,
+        onSome: (verificationUrlComplete): DeviceCodeGrant => ({ ...grant, verificationUrlComplete }),
+      });
     }),
     // The gate turns a throw here into fixed words, so nothing of the blob gets out.
     tokenOf: (blob) => Option.getOrThrowWith(credentialOfBlob(blob), () => new Error("not a credential this connector stored")),
     secretsOf: ({ teamToken }) => [teamToken],
-    exchange: ({ blob }) => withApi(function* () {
+    exchange: ({ blob }) => withSignIn(function* () {
       const api = yield* ManagementApi;
-      const callback = oauthCallback(blob);
-      if (Option.isSome(callback)) {
-        const { serverName, serverUrl, ownProject } = callback.value;
-        const accessToken = yield* exchangeOAuth(callback.value);
-        const team = yield* api.teamOfToken(accessToken);
-        const credential = { teamToken: accessToken, team, serverName, ownProject, maybeServerUrl: Option.some(serverUrl) };
-        if (Option.isNone(yield* findServer(credential))) {
-          return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "the granted team does not contain the organization's recorded production deployment" }));
-        }
-        return { credential: { blob: blobOfCredential(credential), expiresAt: null, refreshable: false }, account: { id: String(team), name: `Convex team ${team}` }, covers: SERVER_RESOURCES };
+      const brought = deviceSignInOfBlob(blob);
+      if (Option.isSome(brought)) {
+        const credential = yield* connectByDevice(brought.value);
+        // Read from what Convex answered, never from what was requested: a team token of the team that holds the
+        // organization's server, which connectByDevice checked, serves `server`.
+        return { credential: { blob: blobOfCredential(credential), expiresAt: null, refreshable: false }, account: { id: String(credential.team), name: `Convex team ${credential.team}` }, covers: SERVER_RESOURCES };
       }
+      // A credential the installing app wrote from its own records, kept as given once its team is checked.
       const credential = credentialOfBlob(blob);
       if (Option.isNone(credential)) return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "what was brought is not a credential of this connector" }));
       const team = yield* api.teamOfToken(credential.value.teamToken);
       if (team !== credential.value.team) return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "the token is of another team than the one recorded" }));
       return { credential: { blob, expiresAt: null, refreshable: false }, account: { id: String(team), name: `Convex team ${team}` }, covers: SERVER_RESOURCES };
     }),
-    // The team token is the installing app's, sealed in every organization's connection, so ending one's ends none.
-    end: () => Effect.void,
+    // A team token the connection's own sign-in made is deleted at Convex. One an installing app wrote from its own
+    // records may be sealed in its other connections too, so ending one connection ends none of it.
+    end: ({ token: credential }) => credential.endable
+      ? withApi(function* () {
+        yield* (yield* ManagementApi).deleteTeamAccessToken({ token: credential.teamToken, team: credential.team });
+      })
+      : Effect.void,
     refresh: () => Effect.fail(systemFailure("a Convex team token doesn't expire, so there is nothing to refresh")),
     issue: ({ token: credential, grant, job, immutableIds }) => withApi(() => issueDeployKey({ credential, grant, job, immutableIds })),
     resources: {

@@ -4,23 +4,19 @@ export interface RequestedResource {
   readonly resourceType: string;
 }
 
-/** Both the old team-token path and team OAuth grant this resource type. */
+/** The resource types a team token of the team that holds the organization's server serves. */
 export const SERVER_RESOURCES = [{ provider: "backend-host", resourceType: "server" }] as const;
 
 /**
- * Which Convex OAuth token a sign-in asks for. Convex offers two, and no finer scopes
- * (https://docs.convex.dev/platform-apis/oauth-applications):
- * - `team` (`/oauth/authorize/team`): creates projects and deployments, and reads and writes the data and functions of
- *   every project in the team;
- * - `project` (`/oauth/authorize/project`): creates deployments and reaches the data and functions of one project.
- * Either is limited to what the team member who authorized it may do.
+ * Which Convex token a connection holds, by what it reaches: a `team` token reaches every project in one team, and a
+ * `project` token one project. Convex's Management API takes both (`securitySchemes` in
+ * https://api.convex.dev/v1/openapi.json). Either can do only what the team member it was made for may do.
  */
 export type ConvexTokenScope = "team" | "project";
 
-/** What Convex is asked for: the token's scope, and the dashboard page a person authorizes it on. */
+/** What Convex is asked for: the scope of the token a connection holds. */
 export interface ConvexCredentialRequest {
   readonly tokenScope: ConvexTokenScope;
-  readonly authorizationEndpoint: string;
 }
 
 export interface CredentialRequest {
@@ -29,13 +25,7 @@ export interface CredentialRequest {
   readonly warning: string;
 }
 
-export const teamTokenRequest = {
-  tokenScope: "team",
-  authorizationEndpoint: "https://dashboard.convex.dev/oauth/authorize/team",
-} as const satisfies ConvexCredentialRequest;
-
-/** Convex selects the token class via the authorization endpoint, with no OAuth scopes or extra parameters. */
-export const teamOAuthScopes = [] as const;
+export const teamTokenRequest = { tokenScope: "team" } as const satisfies ConvexCredentialRequest;
 
 /**
  * The narrowest Convex credential that covers every permission of the requested resource types. This connector offers
@@ -45,7 +35,7 @@ export const teamOAuthScopes = [] as const;
  *   (`managementApi/impl.ts` `teamOfToken`), which a project token never does;
  * - administer (`create`): `POST /teams/{team}/create_project`, which only a team token may do;
  * - deploy (`get`, and a deploy job's key): `GET /teams/{team}/projects/{slug}` for the organization's project and for
- *   the installing app's own, so that a key is never made for the app's own deployment, then
+ *   Jive's own server's project, so that a key is never made for Jive's own deployment, then
  *   `POST /deployments/{name}/create_deploy_key`. A project token reaches only one project, so it can't make that check.
  */
 export function credentialFor({ requested }: { readonly requested: ReadonlyArray<RequestedResource> }): CredentialRequest {
@@ -56,6 +46,6 @@ export function credentialFor({ requested }: { readonly requested: ReadonlyArray
   return {
     request: teamTokenRequest,
     warning:
-      "Jive gets a token for the Convex team you choose: it can create projects and deployments there, and read and change the functions and data of every project in that team, as far as your own role allows. It keeps working until you revoke Jive's access in Convex.",
+      "Jive gets a token for the Convex team that holds this organization's server: it can create projects and deployments there, and read and change the functions and data of every project in that team, as far as your own role allows. It doesn't expire; it ends when you disconnect Convex in Jive or delete the token in the team's settings in Convex. Convex's page will name the Convex CLI: Jive signs in as Convex's own command line.",
   };
 }

@@ -214,6 +214,65 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    deviceSignIn: {
+      poll: FunctionReference<
+        "action",
+        "internal",
+        {
+          organization?: string;
+          owner: string;
+          requestId: string;
+          uses: Array<{ organization: string; reach: Array<string> }>;
+        },
+        | { pollAfterMs: number; status: "pending" }
+        | {
+            account: string;
+            connectionId?: string;
+            previousNotEnded?: string;
+            status: "connected";
+          }
+        | { reason: string; status: "denied" }
+        | { status: "expired" }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+      present: FunctionReference<
+        "query",
+        "internal",
+        { organization: string; owner: string; requestId: string },
+        {
+          expiresAt: number;
+          pollAfterMs: number;
+          requestId: string;
+          status: "started";
+          userCode: string;
+          verificationUrl: string;
+          verificationUrlComplete?: string;
+        } | null,
+        Name
+      >;
+      start: FunctionReference<
+        "action",
+        "internal",
+        {
+          inputs?: Record<string, string>;
+          organization: string;
+          owner: string;
+          requested: Array<{ provider: string; resourceType: string }>;
+        },
+        | {
+            expiresAt: number;
+            pollAfterMs: number;
+            requestId: string;
+            status: "started";
+            userCode: string;
+            verificationUrl: string;
+            verificationUrlComplete?: string;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+    };
     servers: {
       create: FunctionReference<
         "action",

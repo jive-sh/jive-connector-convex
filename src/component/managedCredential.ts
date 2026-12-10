@@ -1,9 +1,9 @@
 import { Option, Schema } from "effect";
 
 /**
- * What a managed organization's connection seals: Jive's team access token, and the one server it may be used for. The
- * app that installs this component writes it from its own records, never from a caller. So a token opened from one
- * organization's connection can't be turned on another's project, or on the installing app's own.
+ * What a connection seals: a Convex team access token, and the one server it may be used for. Only the component writes
+ * the server, from its own deployment, or the app that installs it from its own records; never a caller. So a token
+ * opened from one organization's connection can't be turned on another's project, or on Jive's own server.
  */
 export interface ManagedCredential {
   readonly teamToken: string;
@@ -12,8 +12,13 @@ export interface ManagedCredential {
   readonly serverName: string;
   /** The address recorded for that server; none until it exists. */
   readonly maybeServerUrl: Option.Option<string>;
-  /** The installing app's own project in that team, which no organization's server is ever in. */
+  /** The project of Jive's own server in that team, which no organization's server is ever in. */
   readonly ownProject: string;
+  /**
+   * Whether this connection's own device sign-in made the team token, so ending the connection deletes it at Convex.
+   * A token an installing app wrote from its own records may serve its other connections, so it is never deleted here.
+   */
+  readonly endable: boolean;
 }
 
 const StoredCredential = Schema.Struct({
@@ -22,13 +27,15 @@ const StoredCredential = Schema.Struct({
   serverName: Schema.NonEmptyString,
   serverUrl: Schema.NullOr(Schema.String),
   ownProject: Schema.NonEmptyString,
+  // A credential stored before 0.2.0 has none: its token was the installing app's or an OAuth app's, and isn't ended.
+  endable: Schema.optionalKey(Schema.Boolean),
 });
 
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(StoredCredential));
 
 /** The credential a blob holds, or none. It says nothing more: a schema's error would quote the blob. */
 export function credentialOfBlob(blob: string): Option.Option<ManagedCredential> {
-  return Option.map(decode(blob), ({ serverUrl, ...rest }) => ({ ...rest, maybeServerUrl: Option.fromNullOr(serverUrl) }));
+  return Option.map(decode(blob), ({ serverUrl, endable, ...rest }) => ({ ...rest, maybeServerUrl: Option.fromNullOr(serverUrl), endable: endable === true }));
 }
 
 export function blobOfCredential({ maybeServerUrl, ...rest }: ManagedCredential): string {

@@ -40,10 +40,8 @@ type Env = {
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
   readonly CONNECTION_KEY: string | undefined;
+  readonly CONVEX_AUTH_URL: string | undefined;
   readonly CONVEX_MANAGEMENT_API_URL: string | undefined;
-  readonly CONVEX_OAUTH_CLIENT_ID: string | undefined;
-  readonly CONVEX_OAUTH_CLIENT_SECRET: string | undefined;
-  readonly CONVEX_OAUTH_REDIRECT_URI: string | undefined;
 };
 
 /**

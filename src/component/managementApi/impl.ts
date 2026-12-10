@@ -1,5 +1,6 @@
 import { Clock, Effect, Layer, Option, Schema, pipe } from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
+import { PERSONAL_ACCESS_TOKEN_PATHS } from "../../oauth-app";
 import { ManagementApi, ManagementRequestFailed, type ConvexCloudDeployment, type ConvexProject, type IManagementApi } from "./interface";
 
 export const CONVEX_MANAGEMENT_API_URL = "https://api.convex.dev/v1";
@@ -21,6 +22,8 @@ const Deployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.S
 const ListedDeployment = Schema.Union([Deployment, Schema.Struct({ kind: Schema.Literal("local") })]);
 const TeamTokenDetails = Schema.Struct({ type: Schema.Literal("teamToken"), teamId: Schema.Number });
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
+/** What `create_personal_access_token` and `create_access_token` answer: the new token. */
+const NewAccessToken = Schema.Struct({ accessToken: Schema.NonEmptyString });
 
 interface Request {
   readonly token: string;
@@ -31,14 +34,22 @@ interface Request {
 class ManagementApiImpl implements IManagementApi {
   constructor(private readonly url: string, private readonly client: HttpClient.HttpClient) {}
 
-  /** The answer's JSON in `schema`'s shape, or none for a 404. Every other failure names the call, never the reply. */
-  private *ask<A>(input: Request & { readonly schema: Schema.Codec<A, unknown> }): Effect.fn.Return<Option.Option<A>, ManagementRequestFailed> {
-    const failed = (detail: string) => new ManagementRequestFailed({ purpose: input.purpose, detail });
-    const response = yield* pipe(
+  /** Sends the request with `token`. A failure names the call, never the request: it holds the token. */
+  private *execute(input: Request): Effect.fn.Return<HttpClientResponse.HttpClientResponse, ManagementRequestFailed> {
+    return yield* pipe(
       this.client.execute(pipe(input.request, HttpClientRequest.bearerToken(input.token))),
-      Effect.mapError(() => failed("it could not be reached")),
+      Effect.mapError(() => new ManagementRequestFailed({ purpose: input.purpose, detail: "it could not be reached" })),
     );
-    if (response.status === 404) return Option.none();
+  }
+
+  /**
+   * The answer's JSON in `schema`'s shape, or none for a status in `absentWhen` (404 unless it says otherwise). Every
+   * other failure names the call, never the reply.
+   */
+  private *ask<A>(input: Request & { readonly schema: Schema.Codec<A, unknown>; readonly absentWhen?: ReadonlyArray<number> }): Effect.fn.Return<Option.Option<A>, ManagementRequestFailed> {
+    const failed = (detail: string) => new ManagementRequestFailed({ purpose: input.purpose, detail });
+    const response = yield* this.execute(input);
+    if ((input.absentWhen ?? [404]).includes(response.status)) return Option.none();
     if (response.status < 200 || response.status >= 300) return yield* Effect.fail(failed(`it answered HTTP ${response.status}`));
     const json = yield* pipe(response.json, Effect.mapError(() => failed("its answer is not JSON")));
     const decoded = yield* pipe(Schema.decodeUnknownEffect(input.schema)(json), Effect.mapError(() => failed("its answer is not in the shape Jive reads")));
@@ -49,6 +60,13 @@ class ManagementApiImpl implements IManagementApi {
     const answer = yield* this.ask(input);
     if (Option.isNone(answer)) return yield* Effect.fail(new ManagementRequestFailed({ purpose: input.purpose, detail: "it answered HTTP 404" }));
     return answer.value;
+  }
+
+  /** A request whose answer has no body Jive reads: done on a 2xx status, or on one of `alsoDone`. */
+  private *send(input: Request & { readonly alsoDone: ReadonlyArray<number> }): Effect.fn.Return<void, ManagementRequestFailed> {
+    const response = yield* this.execute(input);
+    if ((response.status >= 200 && response.status < 300) || input.alsoDone.includes(response.status)) return;
+    return yield* Effect.fail(new ManagementRequestFailed({ purpose: input.purpose, detail: `it answered HTTP ${response.status}` }));
   }
 
   private get(path: string) {
@@ -96,6 +114,43 @@ class ManagementApiImpl implements IManagementApi {
     const request = this.post(`/deployments/${encodeURIComponent(deployment.name)}/create_deploy_key`, { name: keyName, expiresAt, allowedActions: DEPLOY_KEY_ACTIONS });
     const { deployKey } = yield* this.required({ token, purpose, request, schema: DeployKey });
     return { deployKey, expiresAt };
+  }
+
+  *createPersonalAccessToken({ token, name, expiresAt }: { readonly token: string; readonly name: string; readonly expiresAt: number }) {
+    const request = this.post(PERSONAL_ACCESS_TOKEN_PATHS.create, { name, expiresAt });
+    const { accessToken } = yield* this.required({ token, purpose: "exchange the sign-in for a personal access token", request, schema: NewAccessToken });
+    return accessToken;
+  }
+
+  *deletePersonalAccessToken({ token }: { readonly token: string }) {
+    // Convex takes the token itself as its `id`, as the CLI deletes one.
+    const request = this.post(PERSONAL_ACCESS_TOKEN_PATHS.delete, { id: token });
+    yield* this.send({ token, purpose: "delete the sign-in's personal access token", request, alsoDone: [] });
+  }
+
+  *teamOfDeployment({ token, deployment }: { readonly token: string; readonly deployment: string }) {
+    // A deployment the account can't see may be answered as forbidden or as not found; either way no team holds it for this account.
+    const found = yield* this.ask({
+      token, purpose: `look up deployment ${deployment}`, request: this.get(`/deployments/${encodeURIComponent(deployment)}`),
+      schema: Schema.Struct({ projectId: Schema.Number }), absentWhen: [403, 404],
+    });
+    if (Option.isNone(found)) return Option.none();
+    const { projectId } = found.value;
+    const project = yield* this.required({ token, purpose: `look up project ${projectId}`, request: this.get(`/projects/${projectId}`), schema: Schema.Struct({ teamId: Schema.Number }) });
+    return Option.some(project.teamId);
+  }
+
+  *createTeamAccessToken({ token, team, name }: { readonly token: string; readonly team: number; readonly name: string }) {
+    // No `expiresAt`: Convex makes the token with no expiry.
+    const request = this.post(`/teams/${team}/create_access_token`, { name });
+    const { accessToken } = yield* this.required({ token, purpose: `create an access token for team ${team}`, request, schema: NewAccessToken });
+    return accessToken;
+  }
+
+  *deleteTeamAccessToken({ token, team }: { readonly token: string; readonly team: number }) {
+    // 401: Convex no longer takes the token, so it is ended already; 404: Convex has no such token.
+    const request = this.post(`/teams/${team}/delete_access_token`, { id: token });
+    yield* this.send({ token, purpose: `delete an access token of team ${team}`, request, alsoDone: [401, 404] });
   }
 }
 

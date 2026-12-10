@@ -29,7 +29,10 @@ export interface MintedDeployKey {
   readonly expiresAt: number;
 }
 
-/** Convex's cloud, as a team access token reaches it (https://docs.convex.dev/management-api). */
+/**
+ * Convex's cloud, as a team access token reaches it, and as a device sign-in's personal access token reaches it while
+ * the sign-in makes the team token (https://docs.convex.dev/management-api).
+ */
 export interface IManagementApi {
   /** The team a team access token belongs to; fails for any other kind of token. */
   teamOfToken(token: string): Effect.fn.Return<number, ManagementRequestFailed>;
@@ -41,5 +44,15 @@ export interface IManagementApi {
   createProductionDeployment(input: { readonly token: string; readonly project: ConvexProject; readonly region: string }): Effect.fn.Return<ConvexCloudDeployment, ManagementRequestFailed>;
   /** A key for one deployment that Convex ends an hour after it was made. */
   createDeployKey(input: { readonly token: string; readonly deployment: ConvexCloudDeployment; readonly keyName: string }): Effect.fn.Return<MintedDeployKey, ManagementRequestFailed>;
+  /** A personal access token of the account `token` signed in, made with the device sign-in's own access token; Convex ends it at `expiresAt`. */
+  createPersonalAccessToken(input: { readonly token: string; readonly name: string; readonly expiresAt: number }): Effect.fn.Return<string, ManagementRequestFailed>;
+  /** Deletes the personal access token `token`, using that token. */
+  deletePersonalAccessToken(input: { readonly token: string }): Effect.fn.Return<void, ManagementRequestFailed>;
+  /** The team whose project holds the cloud deployment named `deployment`, or none when `token` can't see that deployment. */
+  teamOfDeployment(input: { readonly token: string; readonly deployment: string }): Effect.fn.Return<Option.Option<number>, ManagementRequestFailed>;
+  /** A team access token for `team` with no expiry, made with `token`, a personal access token of one of its members. */
+  createTeamAccessToken(input: { readonly token: string; readonly team: number; readonly name: string }): Effect.fn.Return<string, ManagementRequestFailed>;
+  /** Deletes the team access token `token`, using that token. One Convex no longer takes is already ended. */
+  deleteTeamAccessToken(input: { readonly token: string; readonly team: number }): Effect.fn.Return<void, ManagementRequestFailed>;
 }
 export class ManagementApi extends Context.Service<ManagementApi, IManagementApi>()("ManagementApi") {}

@@ -11,11 +11,14 @@
 import type * as connection from "../connection.js";
 import type * as connector from "../connector.js";
 import type * as credential from "../credential.js";
+import type * as deviceSignIn from "../deviceSignIn.js";
 import type * as managedCredential from "../managedCredential.js";
 import type * as managementApi_impl from "../managementApi/impl.js";
 import type * as managementApi_interface from "../managementApi/interface.js";
-import type * as oauth from "../oauth.js";
+import type * as oauthServer_impl from "../oauthServer/impl.js";
+import type * as oauthServer_interface from "../oauthServer/interface.js";
 import type * as servers from "../servers.js";
+import type * as signIn from "../signIn.js";
 import type * as system from "../system.js";
 
 import type {
@@ -29,11 +32,14 @@ const fullApi: ApiFromModules<{
   connection: typeof connection;
   connector: typeof connector;
   credential: typeof credential;
+  deviceSignIn: typeof deviceSignIn;
   managedCredential: typeof managedCredential;
   "managementApi/impl": typeof managementApi_impl;
   "managementApi/interface": typeof managementApi_interface;
-  oauth: typeof oauth;
+  "oauthServer/impl": typeof oauthServer_impl;
+  "oauthServer/interface": typeof oauthServer_interface;
   servers: typeof servers;
+  signIn: typeof signIn;
   system: typeof system;
 }> = anyApi as any;
 
