@@ -20,8 +20,7 @@ const connectingFailed = (reason: string): string => `connecting failed: ${reaso
  * The connection serves the organization that started the sign-in, which the installing app authorized in `uses`, and
  * the one server its name names: a server's id is its organization's name (jive-abstract-resource-provider-backend-host).
  * That server is the deployment this component runs on, at the address Convex gives every function in
- * `CONVEX_CLOUD_URL`, so no person is asked for it. The reach `uses` gives, a GitHub owner's login on an organization's
- * server, names no Convex server, so the connection reaches exactly that one.
+ * `CONVEX_CLOUD_URL`, so no person is asked for it. Whatever reach `uses` gives, the connection reaches exactly that one.
  */
 export const { start, poll, present, reserve, cancelStart, activate, claim, finishPoll } = defineDeviceSignIn({
   system: convexIdentity.system,

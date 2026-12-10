@@ -85,7 +85,7 @@ An installing app calls `connection.offers` for the resource labels and `connect
 - `convexIdentity` signs in by `device-code`, so organization servers on `jive-abstract-organization` 0.22.3 run the sign-in with no change. It no longer has `connectHosts`.
 - The `convexOAuth` export is gone, and so are the component's `CONVEX_OAUTH_CLIENT_ID`, `CONVEX_OAUTH_CLIENT_SECRET` and `CONVEX_OAUTH_REDIRECT_URI` variables. Stop passing them in `app.use`.
 - The component adds the `deviceSignIns` table. Existing connections, grants and their sealed credentials stay as they are, and a credential sealed before 0.2.0 is never deleted at Convex when its connection ends.
-- From `jive-connector-backend-host-convex` 0.1.3, replace the dependency and the imports with `jive-connector-convex` 0.2.0, and keep the `backendHostConvex` mount and its `CONNECTION_KEY`. A connection made before the redesign reads as having `server` enabled.
+- From `jive-connector-backend-host-convex` 0.1.3, replace the dependency and the imports with `jive-connector-convex` 0.2.1, and keep the `backendHostConvex` mount and its `CONNECTION_KEY`. A connection made before the redesign reads as having `server` enabled.
 - Jive's own server signed in through `convexOAuth`, which 0.2.0 doesn't have: a Convex connection belongs on the organization's own server.
 
 ## Development
