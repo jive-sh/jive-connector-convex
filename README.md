@@ -4,6 +4,8 @@ A Jive connector for Convex. An organization's owner signs in to Convex once, by
 
 It implements `backendHost` from `jive-abstract-resource-provider-backend-host`. This provider offers `server` with the permissions `deploy` and `administer`. Organization servers built on `jive-abstract-organization` install it under the mount name `backendHostConvex`.
 
+A Jive workflow declares a named `server` and the permissions it needs. Its organization binds the name to a server on its own Convex connector. Only a CI deploy job with a separate `deploy` grant can obtain a deploy key.
+
 ## What it does
 
 - **Deploy.** A deploy job with the `deploy` grant gets a key for its organization's recorded production deployment, in `CONVEX_DEPLOY_KEY`. The key expires after one hour and may only push code and run functions, internal ones included. A pinned grant must match that deployment's Convex name. The key is refused when the target is missing or has changed, when it is Jive's own server's project, and for any job other than a deploy job.
