@@ -1,3 +1,4 @@
+import { Option } from "effect";
 import { defineConnector } from "jive-abstract-connector";
 import { backendHost } from "jive-resource-provider-backend-host";
 import { CONVEX_AUTH_URL } from "../oauth-app";
@@ -7,7 +8,7 @@ import { convexSystem } from "./system";
 
 /** Convex's own address, or a test's on this machine: a token or device code is sent nowhere else in the clear. */
 function addressOf(variable: "CONVEX_MANAGEMENT_API_URL" | "CONVEX_AUTH_URL", convexOwn: string): string {
-  const url = process.env[variable] ?? convexOwn;
+  const url = Option.getOrElse(Option.fromUndefinedOr(process.env[variable]), () => convexOwn);
   if (!/^https:\/\//.test(url) && !/^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(url)) throw new Error(`${variable} is neither HTTPS nor on this machine`);
   return url;
 }

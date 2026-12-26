@@ -9,12 +9,16 @@ import { Context, Data, type Effect, type Option } from "effect";
 export class ManagementRequestFailed extends Data.TaggedError("ManagementRequestFailed")<{
   readonly purpose: string;
   readonly detail: string;
-  readonly signInExpired?: true;
+  readonly signInExpired: boolean;
 }> {
   override get message(): string {
     return `Convex could not ${this.purpose}: ${this.detail}`;
   }
 }
+
+/** A failure that says nothing of whether Convex still takes the token. */
+export const requestFailed = (input: { readonly purpose: string; readonly detail: string }): ManagementRequestFailed =>
+  new ManagementRequestFailed({ ...input, signInExpired: false });
 
 export interface ConvexProject {
   readonly id: number;

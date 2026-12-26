@@ -40,7 +40,8 @@ export const teamTokenRequest = { tokenScope: "team" } as const satisfies Convex
  */
 export function credentialFor({ requested }: { readonly requested: ReadonlyArray<RequestedResource> }): CredentialRequest {
   const [server] = SERVER_RESOURCES;
-  if (requested.length !== 1 || requested[0]?.provider !== server.provider || requested[0]?.resourceType !== server.resourceType) {
+  const isServer = ({ provider, resourceType }: RequestedResource): boolean => provider === server.provider && resourceType === server.resourceType;
+  if (requested.length !== 1 || !requested.every(isServer)) {
     throw new Error("select the Convex server resource to request a team token");
   }
   return {

@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer, Option, Schema, pipe } from "effect";
+import { Clock, Effect, Layer, Option, Record as Rec, Schema, pipe } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { DEVICE_GRANT, DEVICE_SCOPE, DISCOVERY_PATH, OAUTH_CLIENT_ID } from "../../oauth-app";
 import { OAuthServer, SignInServerFailed, type IOAuthServer } from "./interface";
@@ -15,25 +15,25 @@ const DeviceAuthorizationAnswer = Schema.fromJsonString(Schema.Struct({
   device_code: Schema.String,
   user_code: Schema.String,
   verification_uri: Schema.String,
-  verification_uri_complete: Schema.optionalKey(Schema.String),
+  verification_uri_complete: Schema.OptionFromOptionalKey(Schema.String),
   expires_in: Schema.Number,
-  interval: Schema.optionalKey(Schema.Number),
+  interval: Schema.OptionFromOptionalKey(Schema.Number),
 }));
 
 /** RFC 6749 sections 5.1 and 5.2, which RFC 8628 section 3.5 answers with: a pending sign-in is an `error` with HTTP 400. */
 const TokenAnswer = Schema.fromJsonString(Schema.Struct({
-  access_token: Schema.optionalKey(Schema.String),
-  token_type: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(Schema.String),
+  access_token: Schema.OptionFromOptionalKey(Schema.String),
+  token_type: Schema.OptionFromOptionalKey(Schema.String),
+  error: Schema.OptionFromOptionalKey(Schema.String),
 }));
 
 /** RFC 8628 section 3.5's errors while the person hasn't finished. */
-const DEVICE_ERRORS: ReadonlyMap<string, "pending" | "slowDown" | "denied" | "expired"> = new Map([
-  ["authorization_pending", "pending"],
-  ["slow_down", "slowDown"],
-  ["access_denied", "denied"],
-  ["expired_token", "expired"],
-]);
+const DEVICE_ERRORS: Readonly<Record<string, SignInServerFailed["code"]>> = {
+  authorization_pending: "pending",
+  slow_down: "slowDown",
+  access_denied: "denied",
+  expired_token: "expired",
+};
 
 /** RFC 8628 section 3.2: five seconds when the server names no interval. */
 const DEVICE_INTERVAL_SECONDS = 5;
@@ -80,9 +80,9 @@ class OAuthServerImpl implements IOAuthServer {
   private *endpoints(doing: string): Effect.fn.Return<{ readonly device: string; readonly token: string }, SignInServerFailed> {
     const answer = yield* this.exchange({ request: HttpClientRequest.get(`${this.address}${DISCOVERY_PATH}`), doing });
     if (answer.status !== 200) return yield* Effect.fail(failed("unusable", `${doing}: Convex's discovery document answered HTTP ${answer.status}`));
-    const document = Schema.decodeUnknownOption(Discovery)(answer.text);
-    if (Option.isNone(document)) return yield* Effect.fail(failed("unusable", `${doing}: Convex's discovery document names no device and token endpoints`));
-    const { issuer, device_authorization_endpoint: device, token_endpoint: token } = document.value;
+    const maybeDocument = Schema.decodeUnknownOption(Discovery)(answer.text);
+    if (Option.isNone(maybeDocument)) return yield* Effect.fail(failed("unusable", `${doing}: Convex's discovery document names no device and token endpoints`));
+    const { issuer, device_authorization_endpoint: device, token_endpoint: token } = maybeDocument.value;
     const origin = new URL(this.address).origin;
     const onIssuer = (endpoint: string) => URL.canParse(endpoint) && new URL(endpoint).origin === origin;
     if (issuer !== this.address || !onIssuer(device) || !onIssuer(token)) {
@@ -98,10 +98,10 @@ class OAuthServerImpl implements IOAuthServer {
     const startedAt = yield* Clock.currentTimeMillis;
     const answer = yield* this.postForm({ url: device, form: { scope: DEVICE_SCOPE }, doing });
     if (answer.status !== 200) return yield* Effect.fail(failed("refused", `${doing}: Convex answered HTTP ${answer.status}`));
-    const decoded = Schema.decodeUnknownOption(DeviceAuthorizationAnswer)(answer.text);
-    if (Option.isNone(decoded)) return yield* Effect.fail(failed("unusable", `${doing}: Convex's answer isn't a device sign-in`));
-    const grant = decoded.value;
-    const interval = grant.interval ?? DEVICE_INTERVAL_SECONDS;
+    const maybeGrant = Schema.decodeUnknownOption(DeviceAuthorizationAnswer)(answer.text);
+    if (Option.isNone(maybeGrant)) return yield* Effect.fail(failed("unusable", `${doing}: Convex's answer isn't a device sign-in`));
+    const grant = maybeGrant.value;
+    const interval = Option.getOrElse(grant.interval, () => DEVICE_INTERVAL_SECONDS);
     if (!DEVICE_CODE.test(grant.device_code) || !USER_CODE.test(grant.user_code)
       || !Number.isSafeInteger(interval) || interval < 1 || interval > LONGEST_INTERVAL_SECONDS
       || !Number.isSafeInteger(grant.expires_in) || grant.expires_in < 1 || grant.expires_in > LONGEST_DEVICE_SECONDS) {
@@ -111,7 +111,7 @@ class OAuthServerImpl implements IOAuthServer {
       deviceCode: grant.device_code,
       userCode: grant.user_code,
       verificationUrl: grant.verification_uri,
-      maybeVerificationUrlComplete: Option.fromUndefinedOr(grant.verification_uri_complete),
+      maybeVerificationUrlComplete: grant.verification_uri_complete,
       expiresAt: startedAt + grant.expires_in * 1000,
       intervalMs: interval * 1000,
     };
@@ -121,15 +121,18 @@ class OAuthServerImpl implements IOAuthServer {
     const doing = "polling the Convex sign-in";
     const { token } = yield* this.endpoints(doing);
     const answer = yield* this.postForm({ url: token, form: { grant_type: DEVICE_GRANT, device_code: deviceCode }, doing });
-    const decoded = Schema.decodeUnknownOption(TokenAnswer)(answer.text);
-    if (Option.isNone(decoded)) return yield* Effect.fail(failed("unusable", `${doing}: Convex answered HTTP ${answer.status} with no token answer`));
-    const body = decoded.value;
-    if (body.error !== undefined) return yield* Effect.fail(failed(DEVICE_ERRORS.get(body.error) ?? "refused", `${doing}: Convex answered ${body.error}`));
+    const maybeBody = Schema.decodeUnknownOption(TokenAnswer)(answer.text);
+    if (Option.isNone(maybeBody)) return yield* Effect.fail(failed("unusable", `${doing}: Convex answered HTTP ${answer.status} with no token answer`));
+    const { error: maybeError, access_token: maybeAccessToken, token_type: maybeTokenType } = maybeBody.value;
+    if (Option.isSome(maybeError)) {
+      const code = Option.getOrElse(Rec.get(DEVICE_ERRORS, maybeError.value), () => "refused" as const);
+      return yield* Effect.fail(failed(code, `${doing}: Convex answered ${maybeError.value}`));
+    }
     if (answer.status !== 200) return yield* Effect.fail(failed("refused", `${doing}: Convex answered HTTP ${answer.status}`));
-    if (body.access_token === undefined || body.access_token === "" || (body.token_type !== undefined && body.token_type.toLowerCase() !== "bearer")) {
+    if (Option.isNone(maybeAccessToken) || maybeAccessToken.value === "" || Option.exists(maybeTokenType, (type) => type.toLowerCase() !== "bearer")) {
       return yield* Effect.fail(failed("unusable", `${doing}: Convex's answer holds no bearer token`));
     }
-    return body.access_token;
+    return maybeAccessToken.value;
   }
 }
 

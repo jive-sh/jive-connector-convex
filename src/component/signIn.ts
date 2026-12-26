@@ -1,4 +1,4 @@
-import { Clock, Data, Effect, Exit, Option, Result, Schema, pipe } from "effect";
+import { Array as Arr, Clock, Data, Effect, Exit, Option, Result, Schema, pipe } from "effect";
 import { ManagementApi } from "./managementApi/interface";
 import { OAuthServer, type SignInServerFailed } from "./oauthServer/interface";
 
@@ -77,11 +77,11 @@ export const blobOfDeviceSignIn = (signIn: DeviceSignIn): string => JSON.stringi
 export function deploymentNameOf(url: string): Option.Option<string> {
   if (!URL.canParse(url)) return Option.none();
   const parsed = new URL(url);
-  const [name = "", ...domain] = parsed.hostname.split(".");
+  const labels = parsed.hostname.split(".");
   // Only an origin: no path, query, port or credentials.
   const isCloudAddress = parsed.protocol === "https:" && parsed.origin === url
-    && (domain.length === 2 || domain.length === 3) && domain.at(-2) === "convex" && domain.at(-1) === "cloud";
-  return isCloudAddress && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? Option.some(name) : Option.none();
+    && (labels.length === 3 || labels.length === 4) && parsed.hostname.endsWith(".convex.cloud");
+  return isCloudAddress ? Option.filter(Arr.head(labels), (name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) : Option.none();
 }
 
 /**

@@ -25,19 +25,21 @@ const StoredCredential = Schema.Struct({
   teamToken: Schema.NonEmptyString,
   team: Schema.Number,
   serverName: Schema.NonEmptyString,
-  serverUrl: Schema.NullOr(Schema.String),
+  maybeServerUrl: Schema.OptionFromNullOr(Schema.String),
   ownProject: Schema.NonEmptyString,
   // A credential stored before 0.2.0 has none: its token was the installing app's or an OAuth app's, and isn't ended.
-  endable: Schema.optionalKey(Schema.Boolean),
-});
+  endable: Schema.OptionFromOptionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys({ maybeServerUrl: "serverUrl" }));
 
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(StoredCredential));
 
 /** The credential a blob holds, or none. It says nothing more: a schema's error would quote the blob. */
 export function credentialOfBlob(blob: string): Option.Option<ManagedCredential> {
-  return Option.map(decode(blob), ({ serverUrl, endable, ...rest }) => ({ ...rest, maybeServerUrl: Option.fromNullOr(serverUrl), endable: endable === true }));
+  return Option.map(decode(blob), ({ endable, ...rest }) => ({ ...rest, endable: Option.contains(endable, true) }));
 }
 
+const encodeServerUrl = Schema.encodeSync(Schema.Struct({ serverUrl: Schema.OptionFromNullOr(Schema.String) }));
+
 export function blobOfCredential({ maybeServerUrl, ...rest }: ManagedCredential): string {
-  return JSON.stringify({ ...rest, serverUrl: Option.getOrNull(maybeServerUrl) });
+  return JSON.stringify({ ...rest, ...encodeServerUrl({ serverUrl: maybeServerUrl }) });
 }

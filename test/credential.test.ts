@@ -7,13 +7,11 @@ import type { RequestedResource } from "../src/component/credential";
  * Every non-empty selection of the resource types this connector offers. It implements `backendHost` alone, whose only
  * type is `server`, so there is one.
  */
-const selections: ReadonlyArray<{ readonly name: string; readonly requested: ReadonlyArray<RequestedResource> }> = [
-  { name: "server", requested: [{ provider: "backend-host", resourceType: "server" }] },
-];
+const server: RequestedResource = { provider: "backend-host", resourceType: "server" };
+const selections: ReadonlyArray<{ readonly name: string; readonly requested: ReadonlyArray<RequestedResource> }> = [{ name: "server", requested: [server] }];
 
 describe("credentialFor", () => {
   test("requires exactly the offered server before requesting a team token", () => {
-    const server = selections[0]!.requested[0]!;
     for (const requested of [[], [server, server], [{ ...server, provider: "other" }], [{ ...server, resourceType: "deployment" }]]) {
       expect(() => credentialFor({ requested })).toThrow();
     }

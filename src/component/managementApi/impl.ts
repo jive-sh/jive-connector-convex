@@ -1,7 +1,7 @@
-import { Clock, Effect, Layer, Option, Schema, pipe } from "effect";
+import { Clock, Effect, Layer, Option, Schema, flow, pipe } from "effect";
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 import { PERSONAL_ACCESS_TOKEN_PATHS } from "../../oauth-app";
-import { ManagementApi, ManagementRequestFailed, type ConvexCloudDeployment, type ConvexProject, type IManagementApi } from "./interface";
+import { ManagementApi, ManagementRequestFailed, requestFailed, type ConvexCloudDeployment, type ConvexProject, type IManagementApi } from "./interface";
 
 export const CONVEX_MANAGEMENT_API_URL = "https://api.convex.dev/v1";
 
@@ -27,7 +27,10 @@ const NewAccessToken = Schema.Struct({ accessToken: Schema.NonEmptyString });
 
 /** The failure of an answer Convex refused a call with, by its status. */
 const refusedWith = ({ purpose, status }: { readonly purpose: string; readonly status: number }): ManagementRequestFailed =>
-  new ManagementRequestFailed({ purpose, detail: `it answered HTTP ${status}`, ...(status === 401 ? { signInExpired: true as const } : {}) });
+  new ManagementRequestFailed({ purpose, detail: `it answered HTTP ${status}`, signInExpired: status === 401 });
+
+/** The status of what isn't there. */
+const NOT_FOUND = [404];
 
 interface Request {
   readonly token: string;
@@ -42,28 +45,27 @@ class ManagementApiImpl implements IManagementApi {
   private *execute(input: Request): Effect.fn.Return<HttpClientResponse.HttpClientResponse, ManagementRequestFailed> {
     return yield* pipe(
       this.client.execute(pipe(input.request, HttpClientRequest.bearerToken(input.token))),
-      Effect.mapError(() => new ManagementRequestFailed({ purpose: input.purpose, detail: "it could not be reached" })),
+      Effect.mapError(() => requestFailed({ purpose: input.purpose, detail: "it could not be reached" })),
     );
   }
 
-  /**
-   * The answer's JSON in `schema`'s shape, or none for a status in `absentWhen` (404 unless it says otherwise). Every
-   * other failure names the call, never the reply.
-   */
-  private *ask<A>(input: Request & { readonly schema: Schema.Codec<A, unknown>; readonly absentWhen?: ReadonlyArray<number> }): Effect.fn.Return<Option.Option<A>, ManagementRequestFailed> {
-    const failed = (detail: string) => new ManagementRequestFailed({ purpose: input.purpose, detail });
+  /** The answer's JSON in `schema`'s shape, or none for a status in `absentWhen`. Every other failure names the call, never the reply. */
+  private *ask<A>(input: Request & { readonly schema: Schema.Codec<A, unknown>; readonly absentWhen: ReadonlyArray<number> }): Effect.fn.Return<Option.Option<A>, ManagementRequestFailed> {
+    const failed = (detail: string) => requestFailed({ purpose: input.purpose, detail });
     const response = yield* this.execute(input);
-    if ((input.absentWhen ?? [404]).includes(response.status)) return Option.none();
+    if (input.absentWhen.includes(response.status)) return Option.none();
     if (response.status < 200 || response.status >= 300) return yield* Effect.fail(refusedWith({ purpose: input.purpose, status: response.status }));
-    const json = yield* pipe(response.json, Effect.mapError(() => failed("its answer is not JSON")));
-    const decoded = yield* pipe(Schema.decodeUnknownEffect(input.schema)(json), Effect.mapError(() => failed("its answer is not in the shape Jive reads")));
-    return Option.some(decoded);
+    return Option.some(yield* pipe(
+      response.json,
+      Effect.mapError(() => failed("its answer is not JSON")),
+      Effect.flatMap(flow(Schema.decodeUnknownEffect(input.schema), Effect.mapError(() => failed("its answer is not in the shape Jive reads")))),
+    ));
   }
 
   private *required<A>(input: Request & { readonly schema: Schema.Codec<A, unknown> }): Effect.fn.Return<A, ManagementRequestFailed> {
-    const answer = yield* this.ask(input);
-    if (Option.isNone(answer)) return yield* Effect.fail(new ManagementRequestFailed({ purpose: input.purpose, detail: "it answered HTTP 404" }));
-    return answer.value;
+    const maybeAnswer = yield* this.ask({ ...input, absentWhen: NOT_FOUND });
+    if (Option.isNone(maybeAnswer)) return yield* Effect.fail(requestFailed({ purpose: input.purpose, detail: "it answered HTTP 404" }));
+    return maybeAnswer.value;
   }
 
   /** A request whose answer has no body Jive reads: done on a 2xx status, or on one of `alsoDone`. */
@@ -88,13 +90,13 @@ class ManagementApiImpl implements IManagementApi {
 
   *findProject({ token, team, slug }: { readonly token: string; readonly team: number; readonly slug: string }) {
     const request = this.get(`/teams/${team}/projects/${encodeURIComponent(slug)}`);
-    return yield* this.ask<ConvexProject>({ token, purpose: `look up project "${slug}"`, request, schema: Project });
+    return yield* this.ask<ConvexProject>({ token, purpose: `look up project "${slug}"`, request, schema: Project, absentWhen: NOT_FOUND });
   }
 
   *createProject({ token, team, slug }: { readonly token: string; readonly team: number; readonly slug: string }) {
     const purpose = `create project "${slug}"`;
     const project = yield* this.required<ConvexProject>({ token, purpose, request: this.post(`/teams/${team}/create_project`, { projectName: slug }), schema: Project });
-    if (project.slug !== slug) return yield* Effect.fail(new ManagementRequestFailed({ purpose, detail: `it was given another slug, and has the id ${project.id}` }));
+    if (project.slug !== slug) return yield* Effect.fail(requestFailed({ purpose, detail: `it was given another slug, and has the id ${project.id}` }));
     return project;
   }
 
@@ -134,12 +136,12 @@ class ManagementApiImpl implements IManagementApi {
 
   *teamOfDeployment({ token, deployment }: { readonly token: string; readonly deployment: string }) {
     // A deployment the account can't see may be answered as forbidden or as not found; either way no team holds it for this account.
-    const found = yield* this.ask({
+    const maybeFound = yield* this.ask({
       token, purpose: `look up deployment ${deployment}`, request: this.get(`/deployments/${encodeURIComponent(deployment)}`),
       schema: Schema.Struct({ projectId: Schema.Number }), absentWhen: [403, 404],
     });
-    if (Option.isNone(found)) return Option.none();
-    const { projectId } = found.value;
+    if (Option.isNone(maybeFound)) return Option.none();
+    const { projectId } = maybeFound.value;
     const project = yield* this.required({ token, purpose: `look up project ${projectId}`, request: this.get(`/projects/${projectId}`), schema: Schema.Struct({ teamId: Schema.Number }) });
     return Option.some(project.teamId);
   }

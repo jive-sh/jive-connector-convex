@@ -1,4 +1,4 @@
-import { Effect, Match, Option, Result, pipe } from "effect";
+import { Array as Arr, Effect, Match, Option, Result, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { signInExpired, type ConnectorSystem, type DeviceCodeGrant, type SystemError, type SystemFailure } from "jive-abstract-connector";
 import type { backendHost } from "jive-resource-provider-backend-host";
@@ -6,7 +6,7 @@ import { DEVICE_SCOPE } from "../oauth-app";
 import { convexIdentity } from "../identity";
 import { credentialFor, SERVER_RESOURCES } from "./credential";
 import { blobOfCredential, credentialOfBlob, type ManagedCredential } from "./managedCredential";
-import { ManagementApi, ManagementRequestFailed, type ConvexCloudDeployment } from "./managementApi/interface";
+import { ManagementApi, requestFailed, type ConvexCloudDeployment, type ManagementRequestFailed } from "./managementApi/interface";
 import { managementApiLayer } from "./managementApi/impl";
 import { OAuthServer } from "./oauthServer/interface";
 import { oauthServerLayer } from "./oauthServer/impl";
@@ -50,8 +50,8 @@ const matchesDeploymentPins = (deployment: ConvexCloudDeployment, maybeImmutable
 /** The project's production deployments; none when there is no such project. */
 function* productionDeploymentsOf(credential: ManagedCredential, slug: string): Effect.fn.Return<ReadonlyArray<ConvexCloudDeployment>, ManagementRequestFailed, ManagementApi> {
   const api = yield* ManagementApi;
-  const project = yield* api.findProject({ token: credential.teamToken, team: credential.team, slug });
-  return Option.isNone(project) ? [] : yield* api.productionDeployments({ token: credential.teamToken, project: project.value });
+  const maybeProject = yield* api.findProject({ token: credential.teamToken, team: credential.team, slug });
+  return Option.isNone(maybeProject) ? [] : yield* api.productionDeployments({ token: credential.teamToken, project: maybeProject.value });
 }
 
 /**
@@ -60,8 +60,8 @@ function* productionDeploymentsOf(credential: ManagedCredential, slug: string): 
  */
 function* findServer(credential: ManagedCredential): Effect.fn.Return<Option.Option<ConvexCloudDeployment>, ManagementRequestFailed, ManagementApi> {
   const deployments = yield* productionDeploymentsOf(credential, credential.serverName);
-  const matching = deployments.filter(({ url }) => Option.isNone(credential.maybeServerUrl) || url === credential.maybeServerUrl.value);
-  return matching.length === 1 ? Option.some(matching[0]!) : Option.none();
+  const matching = deployments.filter(({ url }) => !Option.exists(credential.maybeServerUrl, (recorded) => url !== recorded));
+  return matching.length === 1 ? Arr.head(matching) : Option.none();
 }
 
 /**
@@ -75,21 +75,22 @@ function* mintableServer(input: {
   readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
 }): Effect.fn.Return<ManagedServer | Refusal, ManagementRequestFailed, ManagementApi> {
   const { credential, id, maybeImmutableIds } = input;
-  const refusal = refusalOfId(credential, id);
-  if (Option.isSome(refusal)) return refusal.value;
+  const maybeRefusal = refusalOfId(credential, id);
+  if (Option.isSome(maybeRefusal)) return maybeRefusal.value;
   const api = yield* ManagementApi;
   const { teamToken: token, team } = credential;
   if ((yield* api.teamOfToken(token)) !== team) return refused(`the Convex server of ${id} is not in the team the token is of`);
-  const deployment = yield* findServer(credential);
-  if (Option.isNone(credential.maybeServerUrl) || Option.isNone(deployment) || deployment.value.url !== credential.maybeServerUrl.value) {
+  const maybeDeployment = yield* findServer(credential);
+  if (Option.isNone(maybeDeployment) || !Option.contains(credential.maybeServerUrl, maybeDeployment.value.url)) {
     return refused(`the team has no project "${id}" whose production deployment is the one recorded`);
   }
-  if (!matchesDeploymentPins(deployment.value, maybeImmutableIds)) return refused(`the production deployment of "${id}" is not the one the grant names`);
+  const deployment = maybeDeployment.value;
+  if (!matchesDeploymentPins(deployment, maybeImmutableIds)) return refused(`the production deployment of "${id}" is not the one the grant names`);
   const ownDeployments = yield* productionDeploymentsOf(credential, credential.ownProject);
   // Not found means it can't be told apart, so no key.
   if (ownDeployments.length === 0) return refused("Jive's own server's deployment could not be found, so no deployment can be told apart from it");
-  if (ownDeployments.some(({ name }) => name === deployment.value.name)) return refused("Jive's own server's deployment is no organization's");
-  return { status: "server", deployment: deployment.value };
+  if (ownDeployments.some(({ name }) => name === deployment.name)) return refused("Jive's own server's deployment is no organization's");
+  return { status: "server", deployment };
 }
 
 const resourceOf = (credential: ManagedCredential, deployment: ConvexCloudDeployment) => ({
@@ -103,8 +104,8 @@ const resourceOf = (credential: ManagedCredential, deployment: ConvexCloudDeploy
  */
 function* createServer(input: { readonly credential: ManagedCredential; readonly name: string; readonly region: string }) {
   const { credential, name, region } = input;
-  const refusal = refusalOfId(credential, name);
-  if (Option.isSome(refusal)) return refusal.value;
+  const maybeRefusal = refusalOfId(credential, name);
+  if (Option.isSome(maybeRefusal)) return maybeRefusal.value;
   if (Option.isSome(credential.maybeServerUrl)) return refused("this connection already has a recorded production deployment");
   if (!REGIONS.includes(region)) return refused(`no server is created in the region "${region}"`);
   const api = yield* ManagementApi;
@@ -145,9 +146,9 @@ function* issueDeployKey(input: {
 function* connectByDevice(brought: DeviceSignIn): Effect.fn.Return<ManagedCredential, SignInRefused, ManagementApi | OAuthServer> {
   const { deviceCode, serverName, serverUrl, ownProject } = brought;
   if (serverName === ownProject) return yield* Effect.fail(new SignInRefused({ code: "ownProject" }));
-  const deployment = deploymentNameOf(serverUrl);
-  if (Option.isNone(deployment)) return yield* Effect.fail(new SignInRefused({ code: "notACloudServer" }));
-  const { team, teamToken } = yield* teamTokenFor({ deviceCode, deployment: deployment.value, serverName });
+  const maybeDeployment = deploymentNameOf(serverUrl);
+  if (Option.isNone(maybeDeployment)) return yield* Effect.fail(new SignInRefused({ code: "notACloudServer" }));
+  const { team, teamToken } = yield* teamTokenFor({ deviceCode, deployment: maybeDeployment.value, serverName });
   const credential: ManagedCredential = { teamToken, team, serverName, ownProject, maybeServerUrl: Option.some(serverUrl), endable: true };
   const api = yield* ManagementApi;
   const checked = yield* Effect.result(Effect.gen(function* () {
@@ -178,7 +179,7 @@ export function convexSystem(input: { readonly managementApiUrl: () => string; r
   /** A connection's call: Convex refusing its token is an expired sign-in. */
   const withApi = <A>(body: () => Effect.fn.Return<A, ManagementRequestFailed, ManagementApi>): Effect.Effect<A, SystemError> => Effect.suspend(() => pipe(
     Effect.gen(body),
-    Effect.mapError((error) => error.signInExpired === true ? signInExpired : failureOf(error)),
+    Effect.mapError((error) => error.signInExpired ? signInExpired : failureOf(error)),
     Effect.provide(managementApiLayer(input.managementApiUrl())),
     overHttp,
   ));
@@ -210,18 +211,18 @@ export function convexSystem(input: { readonly managementApiUrl: () => string; r
     secretsOf: ({ teamToken }) => [teamToken],
     exchange: ({ blob }) => withSignIn(function* () {
       const api = yield* ManagementApi;
-      const brought = deviceSignInOfBlob(blob);
-      if (Option.isSome(brought)) {
-        const credential = yield* connectByDevice(brought.value);
+      const maybeBrought = deviceSignInOfBlob(blob);
+      if (Option.isSome(maybeBrought)) {
+        const credential = yield* connectByDevice(maybeBrought.value);
         // Read from what Convex answered, never from what was requested: a team token of the team that holds the
         // organization's server, which connectByDevice checked, serves `server`.
         return { credential: { blob: blobOfCredential(credential), maybeExpiresAt: Option.none(), refreshable: false }, account: { id: String(credential.team), name: `Convex team ${credential.team}` }, covers: SERVER_RESOURCES };
       }
       // A credential the installing app wrote from its own records, kept as given once its team is checked.
-      const credential = credentialOfBlob(blob);
-      if (Option.isNone(credential)) return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "what was brought is not a credential of this connector" }));
-      const team = yield* api.teamOfToken(credential.value.teamToken);
-      if (team !== credential.value.team) return yield* Effect.fail(new ManagementRequestFailed({ purpose: "connect", detail: "the token is of another team than the one recorded" }));
+      const maybeCredential = credentialOfBlob(blob);
+      if (Option.isNone(maybeCredential)) return yield* Effect.fail(requestFailed({ purpose: "connect", detail: "what was brought is not a credential of this connector" }));
+      const team = yield* api.teamOfToken(maybeCredential.value.teamToken);
+      if (team !== maybeCredential.value.team) return yield* Effect.fail(requestFailed({ purpose: "connect", detail: "the token is of another team than the one recorded" }));
       return { credential: { blob, maybeExpiresAt: Option.none(), refreshable: false }, account: { id: String(team), name: `Convex team ${team}` }, covers: SERVER_RESOURCES };
     }),
     // A team token the connection's own sign-in made is deleted at Convex. One an installing app wrote from its own
@@ -242,14 +243,14 @@ export function convexSystem(input: { readonly managementApiUrl: () => string; r
         }),
         get: ({ token: credential, id, maybeImmutableIds }) => withApi(function* () {
           if (Option.isSome(refusalOfId(credential, id))) return { status: "missing" as const };
-          const deployment = yield* findServer(credential);
-          if (Option.isNone(deployment) || !matchesDeploymentPins(deployment.value, maybeImmutableIds)) return { status: "missing" as const };
-          return { status: "found" as const, resource: resourceOf(credential, deployment.value) };
+          const maybeDeployment = Option.filter(yield* findServer(credential), (deployment) => matchesDeploymentPins(deployment, maybeImmutableIds));
+          if (Option.isNone(maybeDeployment)) return { status: "missing" as const };
+          return { status: "found" as const, resource: resourceOf(credential, maybeDeployment.value) };
         }),
         list: ({ token: credential }) => withApi(function* () {
           if (credential.serverName === credential.ownProject) return [];
-          const deployment = yield* findServer(credential);
-          return Option.isNone(deployment) ? [] : [resourceOf(credential, deployment.value)];
+          const maybeDeployment = yield* findServer(credential);
+          return Option.toArray(Option.map(maybeDeployment, (deployment) => resourceOf(credential, deployment)));
         }),
         update: () => Effect.succeed(refused("a server has nothing to change")),
         remove: ({ id }) => Effect.succeed({ status: "personNeeded" as const, reason: `deleting the server "${id}" deletes everything it holds, so a person does it`, url: "https://dashboard.convex.dev" }),
