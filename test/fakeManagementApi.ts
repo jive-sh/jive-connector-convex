@@ -88,16 +88,35 @@ interface Cloud {
   seen: Array<Seen>;
 }
 const emptyCloud = (): Cloud => ({
-  projects: [], deployments: [], deployKeys: [], issued: [], live: new Map(), memberOf: [TEAM, OTHER_TEAM],
-  device: "authorization_pending", approvesEveryDeviceCode: false,
-  verificationUrl: VERIFICATION_URL, discovery: {}, maybeFailing: Option.none(), maybeEveryCall: Option.none(), notJson: false, projectToken: false,
-  maybeOverride: Option.none(), writes: 0, seen: [],
+  projects: [],
+  deployments: [],
+  deployKeys: [],
+  issued: [],
+  live: new Map(),
+  memberOf: [TEAM, OTHER_TEAM],
+  device: "authorization_pending",
+  approvesEveryDeviceCode: false,
+  verificationUrl: VERIFICATION_URL,
+  discovery: {},
+  maybeFailing: Option.none(),
+  maybeEveryCall: Option.none(),
+  notJson: false,
+  projectToken: false,
+  maybeOverride: Option.none(),
+  writes: 0,
+  seen: [],
 });
 export const cloud: Cloud = emptyCloud();
 
 const addServer = (slug: string, id: number, team = TEAM) => {
   cloud.projects.push({ id, slug, team });
-  cloud.deployments.push({ projectId: id, name: `d-${slug}`, deploymentType: "prod", maybeDeploymentUrl: Option.some(`https://d-${slug}.convex.cloud`), kind: "cloud" });
+  cloud.deployments.push({
+    projectId: id,
+    name: `d-${slug}`,
+    deploymentType: "prod",
+    maybeDeploymentUrl: Option.some(`https://d-${slug}.convex.cloud`),
+    kind: "cloud",
+  });
 };
 
 const issue = (kind: IssuedToken["kind"], input: Pick<IssuedToken, "name" | "maybeTeam" | "maybeExpiresAt">): IssuedToken => {
@@ -157,8 +176,12 @@ function signInServer(path: string, form: URLSearchParams): Response {
   if (path === "/oauth2/device_authorization") {
     if (!has("scope", "openid")) return refuse("invalid_scope");
     return Response.json({
-      device_code: DEVICE_CODE, user_code: USER_CODE, verification_uri: cloud.verificationUrl,
-      verification_uri_complete: `${cloud.verificationUrl}?user_code=${USER_CODE}`, expires_in: 900, interval: 5,
+      device_code: DEVICE_CODE,
+      user_code: USER_CODE,
+      verification_uri: cloud.verificationUrl,
+      verification_uri_complete: `${cloud.verificationUrl}?user_code=${USER_CODE}`,
+      expires_in: 900,
+      interval: 5,
     });
   }
   if (path !== "/oauth2/token") return refuse("invalid_request");
@@ -176,15 +199,24 @@ const reaches = (token: IssuedToken, team: number): boolean =>
 /** An object with null fields, from its JSON. */
 const wire = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 const NO_DEV_DEPLOYMENT = wire('{"devDeploymentName":null,"devDeploymentReference":null}');
-const NOTHING_SET = wire('{"lastDeployTime":null,"creator":null,"previewIdentifier":null,"dashboardEditConfirmation":null,"expiresAt":null,"sendLogsToClient":null}');
+const NOTHING_SET = wire(
+  '{"lastDeployTime":null,"creator":null,"previewIdentifier":null,"dashboardEditConfirmation":null,"expiresAt":null,"sendLogsToClient":null}',
+);
 const encodeProduction = Schema.encodeSync(Schema.Struct({ prodDeploymentName: Schema.OptionFromNullOr(Schema.String) }));
 
 const projectAnswer = (project: Project) => {
   const maybeProduction = Arr.findFirst(cloud.deployments, ({ projectId, deploymentType }) => projectId === project.id && deploymentType === "prod");
   return {
-    ...NO_DEV_DEPLOYMENT, ...encodeProduction({ prodDeploymentName: Option.map(maybeProduction, ({ name }) => name) }),
-    id: project.id, name: project.slug, slug: project.slug, teamId: project.team, teamSlug: `team-${project.team}`, createTime: 1_765_000_000_000,
-    prodDeploymentReference: "production", tags: [],
+    ...NO_DEV_DEPLOYMENT,
+    ...encodeProduction({ prodDeploymentName: Option.map(maybeProduction, ({ name }) => name) }),
+    id: project.id,
+    name: project.slug,
+    slug: project.slug,
+    teamId: project.team,
+    teamSlug: `team-${project.team}`,
+    createTime: 1_765_000_000_000,
+    prodDeploymentReference: "production",
+    tags: [],
   };
 };
 
@@ -193,8 +225,14 @@ const listedDeployment = (deployment: Deployment) => ({
   ...Option.match(deployment.maybeDeploymentUrl, { onNone: () => ({}), onSome: (deploymentUrl) => ({ deploymentUrl }) }),
 });
 const deploymentAnswer = (deployment: Deployment) => ({
-  ...NOTHING_SET, ...listedDeployment(deployment), id: deployment.projectId * 100, createTime: 1_765_000_000_000,
-  region: "aws-us-east-1", isDefault: true, reference: "production", class: "s16",
+  ...NOTHING_SET,
+  ...listedDeployment(deployment),
+  id: deployment.projectId * 100,
+  createTime: 1_765_000_000_000,
+  region: "aws-us-east-1",
+  isDefault: true,
+  reference: "production",
+  class: "s16",
 });
 
 const NewToken = Schema.Struct({ name: Schema.String, expiresAt: Schema.OptionFromOptionalKey(Schema.Number) });
@@ -227,7 +265,8 @@ async function managementApi(request: Request, path: string, body: string): Prom
   if (Option.exists(cloud.maybeFailing, (failing) => path.includes(failing))) return Response.json({ message: LEAK }, { status: 500 });
   if (request.method === "POST") cloud.writes += 1;
   /** What the path has where `pattern` has its groups. */
-  const partsOf = (pattern: RegExp): Option.Option<ReadonlyArray<string>> => Option.map(Option.fromNullOr(pattern.exec(path)), (found) => found.slice(1).map(decodeURIComponent));
+  const partsOf = (pattern: RegExp): Option.Option<ReadonlyArray<string>> =>
+    Option.map(Option.fromNullOr(pattern.exec(path)), (found) => found.slice(1).map(decodeURIComponent));
   const partOf = (pattern: RegExp): Option.Option<string> => Option.flatMap(partsOf(pattern), Arr.head);
   const newToken = () => Schema.decodeSync(Schema.fromJsonString(NewToken))(body);
 
@@ -242,7 +281,9 @@ async function managementApi(request: Request, path: string, body: string): Prom
   if (path === "/token_details") {
     if (token.kind !== "team") return Response.json({ message: LEAK }, { status: 400 });
     const details = { id: 9000 + cloud.issued.indexOf(token), name: token.name, createTime: 1_765_000_000_000 };
-    return Response.json(cloud.projectToken ? { ...details, projectId: 2, type: "projectToken" } : { ...details, teamId: Option.getOrThrow(token.maybeTeam), type: "teamToken" });
+    return Response.json(
+      cloud.projectToken ? { ...details, projectId: 2, type: "projectToken" } : { ...details, teamId: Option.getOrThrow(token.maybeTeam), type: "teamToken" },
+    );
   }
   const maybeDeploymentName = partOf(/^\/deployments\/([^/]+)$/);
   if (Option.isSome(maybeDeploymentName)) {
@@ -255,14 +296,20 @@ async function managementApi(request: Request, path: string, body: string): Prom
     const maybeProject = Arr.findFirst(cloud.projects, ({ id, team }) => String(id) === maybeProjectId.value && reaches(token, team));
     return Option.isNone(maybeProject) ? missing() : Response.json(projectAnswer(maybeProject.value));
   }
-  const maybeOfTeam = Option.map(partsOf(/^\/teams\/(\d+)\/(.+)$/), flow(twoOf, ([team, call]) => ({ team: Number(team), call })));
+  const maybeOfTeam = Option.map(
+    partsOf(/^\/teams\/(\d+)\/(.+)$/),
+    flow(twoOf, ([team, call]) => ({ team: Number(team), call })),
+  );
   if (Option.isSome(maybeOfTeam)) {
     const { team, call } = maybeOfTeam.value;
     if (!reaches(token, team)) return missing();
     if (call === "create_access_token") {
       if (token.kind !== "personal") return forbidden();
       const { name, expiresAt } = newToken();
-      return Response.json({ accessToken: issue("team", { name, maybeTeam: Option.some(team), maybeExpiresAt: expiresAt }).secret, tokenType: "Bearer" }, { status: 201 });
+      return Response.json(
+        { accessToken: issue("team", { name, maybeTeam: Option.some(team), maybeExpiresAt: expiresAt }).secret, tokenType: "Bearer" },
+        { status: 201 },
+      );
     }
     if (call === "delete_access_token") return endToken(body, ({ kind, maybeTeam }) => kind === "team" && Option.contains(maybeTeam, team));
     if (call === "create_project") {
@@ -274,7 +321,10 @@ async function managementApi(request: Request, path: string, body: string): Prom
     const maybeProject = Arr.findFirst(cloud.projects, (one) => one.team === team && `projects/${one.slug}` === call);
     return Option.isNone(maybeProject) ? new Response("{}", { status: 404 }) : Response.json(maybeProject.value);
   }
-  const maybeOfProject = Option.map(partsOf(/^\/projects\/(\d+)\/(.+)$/), flow(twoOf, ([id, call]) => ({ id, call })));
+  const maybeOfProject = Option.map(
+    partsOf(/^\/projects\/(\d+)\/(.+)$/),
+    flow(twoOf, ([id, call]) => ({ id, call })),
+  );
   if (Option.isSome(maybeOfProject)) {
     const { id, call } = maybeOfProject.value;
     const maybeProject = Arr.findFirst(cloud.projects, (one) => String(one.id) === id && reaches(token, one.team));
@@ -282,7 +332,13 @@ async function managementApi(request: Request, path: string, body: string): Prom
     if (call === "list_deployments") return Response.json(cloud.deployments.filter(({ projectId }) => String(projectId) === id).map(listedDeployment));
     if (call === "create_deployment") {
       const { slug } = maybeProject.value;
-      const deployment = { projectId: Number(id), name: `d-${slug}`, deploymentType: "prod", maybeDeploymentUrl: Option.some(`https://d-${slug}.convex.cloud`), kind: "cloud" };
+      const deployment = {
+        projectId: Number(id),
+        name: `d-${slug}`,
+        deploymentType: "prod",
+        maybeDeploymentUrl: Option.some(`https://d-${slug}.convex.cloud`),
+        kind: "cloud",
+      };
       cloud.deployments.push(deployment);
       return Response.json(listedDeployment(deployment));
     }
@@ -296,17 +352,18 @@ async function managementApi(request: Request, path: string, body: string): Prom
 }
 
 /** Both of Convex's servers on one address: the tests point CONVEX_MANAGEMENT_API_URL and CONVEX_AUTH_URL at it. */
-export const serveManagementApi = () => Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    const url = new URL(request.url);
-    const body = await request.text();
-    cloud.seen.push({ method: request.method, path: url.pathname, body, maybeAuthorization: Option.fromNullOr(request.headers.get("authorization")) });
-    const maybeOverride = Option.filter(cloud.maybeOverride, ({ path }) => url.pathname.endsWith(path));
-    if (Option.isSome(maybeOverride)) return maybeOverride.value.answer();
-    if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") return Response.json(discoveryDocument(url.origin));
-    if (request.method === "POST" && url.pathname.startsWith("/oauth2/")) return signInServer(url.pathname, new URLSearchParams(body));
-    return await managementApi(request, url.pathname, body);
-  },
-});
+export const serveManagementApi = () =>
+  Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const body = await request.text();
+      cloud.seen.push({ method: request.method, path: url.pathname, body, maybeAuthorization: Option.fromNullOr(request.headers.get("authorization")) });
+      const maybeOverride = Option.filter(cloud.maybeOverride, ({ path }) => url.pathname.endsWith(path));
+      if (Option.isSome(maybeOverride)) return maybeOverride.value.answer();
+      if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") return Response.json(discoveryDocument(url.origin));
+      if (request.method === "POST" && url.pathname.startsWith("/oauth2/")) return signInServer(url.pathname, new URLSearchParams(body));
+      return await managementApi(request, url.pathname, body);
+    },
+  });

@@ -7,8 +7,20 @@ import { blobOfCredential } from "../src/component/managedCredential";
 import schema from "../src/component/schema";
 import { REFUSALS } from "../src/component/signIn";
 import {
-  CLIENT_ID, DEVICE_CODE, OTHER_TEAM, TEAM, TOKEN, USER_CODE, VERIFICATION_URL,
-  cloud, formsTo, issuedTokens, liveTokens, resetCloud, secrets, serveManagementApi,
+  CLIENT_ID,
+  DEVICE_CODE,
+  OTHER_TEAM,
+  TEAM,
+  TOKEN,
+  USER_CODE,
+  VERIFICATION_URL,
+  cloud,
+  formsTo,
+  issuedTokens,
+  liveTokens,
+  resetCloud,
+  secrets,
+  serveManagementApi,
 } from "./fakeManagementApi";
 
 /** The component's own functions on an in-memory Convex: the check in front of Convex's API, and that API's fake behind it. */
@@ -43,23 +55,36 @@ let other: string;
 const run = (name: string, args: Args) => t.action(makeFunctionReference<"action", Args, unknown>(name), args);
 const query = (name: string, args: Args) => t.query(makeFunctionReference<"query", Args, unknown>(name), args);
 /** The id of the connection a sign-in answered with; throws for a refusal, naming it. */
-const connectedAs = (answer: unknown): string => Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(answer).connection;
+const connectedAs = (answer: unknown): string =>
+  Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(answer).connection;
 const connect = async (name: string) =>
-  connectedAs(await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: `org-${name}`, reach: [name], blob: blobFor(name, Option.some(`https://d-${name}.convex.cloud`)) }));
+  connectedAs(
+    await run("connection:connect", {
+      requested: [...SERVER_RESOURCES],
+      organization: `org-${name}`,
+      reach: [name],
+      blob: blobFor(name, Option.some(`https://d-${name}.convex.cloud`)),
+    }),
+  );
 /** What the server grants, on the connection it knows is this organization's. */
 const allow = (connection: string, holder: string, grants: ReadonlyArray<Args>, organization = organizationOf(connection)) =>
   t.mutation(makeFunctionReference<"mutation", Args, unknown>("connection:allow"), { connection, organization, holder, grants: [...grants] });
-const organizationOf = (connection: string) => connection === acme ? "org-acme" : connection === other ? "org-other" : "org-fresh";
+const organizationOf = (connection: string) => (connection === acme ? "org-acme" : connection === other ? "org-other" : "org-fresh");
 const issue = (changes: Args = {}) => run("connection:issue", { connection: acme, caller: DEPLOYER, grant: DEPLOY, job: JOB, ...changes });
-const connectionsOf = (organization: string) => t.run(async (ctx) => (await ctx.db.query("connections").collect()).filter((one) => one.organization === organization));
+const connectionsOf = (organization: string) =>
+  t.run(async (ctx) => (await ctx.db.query("connections").collect()).filter((one) => one.organization === organization));
 
 /** Another origin that reaches the same fake, so a request sent there would show in what the fake saw. */
 const elsewhere = () => api.url.origin.replace("127.0.0.1", "localhost");
 
-beforeAll(() => { api = serveManagementApi(); });
+beforeAll(() => {
+  api = serveManagementApi();
+});
 afterAll(async () => {
   await api.stop(true);
-  for (const { name, maybeValue } of before) if (Option.isNone(maybeValue)) delete process.env[name]; else process.env[name] = maybeValue.value;
+  for (const { name, maybeValue } of before)
+    if (Option.isNone(maybeValue)) delete process.env[name];
+    else process.env[name] = maybeValue.value;
 });
 beforeEach(async () => {
   resetCloud();
@@ -99,15 +124,19 @@ describe("a deploy job", () => {
 
   test("with a grant on every server gets a key for one, never for Jive's own", async () => {
     await allow(acme, DEPLOYER.holder, [{ ...DEPLOY, instance: "*" }]);
-    for (const instance of ["*", "other", "jive-server", "acme/other", "acme%2fother", "acme ", "../acme", ""]) expect(await issue({ grant: { ...DEPLOY, instance } })).toMatchObject({ status: "refused" });
+    for (const instance of ["*", "other", "jive-server", "acme/other", "acme%2fother", "acme ", "../acme", ""])
+      expect(await issue({ grant: { ...DEPLOY, instance } })).toMatchObject({ status: "refused" });
     expect(await issue()).toMatchObject({ status: "issued" });
     expect(cloud.deployKeys.map(({ deployment }) => deployment)).toEqual(["d-acme"]);
   });
 
   test("with a matching pinned grant gets a key only while the deployment matches one of its pins", async () => {
-    await allow(acme, DEPLOYER.holder, [{ ...DEPLOY, immutableId: "d-acme-before" }, { ...DEPLOY, immutableId: "d-acme" }]);
+    await allow(acme, DEPLOYER.holder, [
+      { ...DEPLOY, immutableId: "d-acme-before" },
+      { ...DEPLOY, immutableId: "d-acme" },
+    ]);
     expect(await issue()).toMatchObject({ status: "issued" });
-    cloud.deployments = cloud.deployments.map((deployment) => deployment.name === "d-acme" ? { ...deployment, name: "d-acme-again" } : deployment);
+    cloud.deployments = cloud.deployments.map((deployment) => (deployment.name === "d-acme" ? { ...deployment, name: "d-acme-again" } : deployment));
     expect(await issue()).toMatchObject({ status: "refused" });
     expect(cloud.deployKeys).toHaveLength(1);
   });
@@ -121,7 +150,9 @@ describe("a deploy job", () => {
   test("may deploy and no more: it creates, lists and removes nothing", async () => {
     await allow(acme, DEPLOYER.holder, [DEPLOY]);
     const args = { connection: acme, caller: DEPLOYER };
-    expect(await run("servers:create", { ...args, spec: { name: "acme", hosting: { kind: "managed", region: "aws-us-east-1" } } })).toMatchObject({ status: "refused" });
+    expect(await run("servers:create", { ...args, spec: { name: "acme", hosting: { kind: "managed", region: "aws-us-east-1" } } })).toMatchObject({
+      status: "refused",
+    });
     expect(await run("servers:list", { ...args, parent: {} })).toMatchObject({ status: "refused" });
     expect(await run("servers:remove", { ...args, id: "acme" })).toMatchObject({ status: "refused" });
     expect(await run("servers:update", { ...args, id: "acme", changes: {} })).toMatchObject({ status: "refused" });
@@ -156,13 +187,17 @@ describe("the team token", () => {
     expect(await run("connection:disconnect", { connection: acme, organization: "org-acme" })).toMatchObject({ status: "disconnected" });
     expect(cloud.live.has(TOKEN)).toBe(true);
     expect(cloud.seen.filter(({ path }) => path.endsWith("/delete_access_token"))).toEqual([]);
-    expect(await issue({ connection: other, caller: { holder: "repository:r9", organization: "org-other" }, grant: { ...DEPLOY, instance: "other" } })).toMatchObject({ status: "issued" });
+    expect(
+      await issue({ connection: other, caller: { holder: "repository:r9", organization: "org-other" }, grant: { ...DEPLOY, instance: "other" } }),
+    ).toMatchObject({ status: "issued" });
     expect(await issue()).toMatchObject({ status: "refused" });
   });
 
   test("is not stored without a usable CONNECTION_KEY", async () => {
     process.env["CONNECTION_KEY"] = "";
-    expect(await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: "org-new", reach: ["new"], blob: blobFor("new", Option.none()) })).toMatchObject({ status: "refused" });
+    expect(
+      await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: "org-new", reach: ["new"], blob: blobFor("new", Option.none()) }),
+    ).toMatchObject({ status: "refused" });
   });
 
   test("is sent only over HTTPS or to 127.0.0.1", async () => {
@@ -178,7 +213,9 @@ describe("the team token", () => {
 
 test("an organization's owner may be given the right to create its server, and only its own", async () => {
   const caller = { holder: "account:a1", organization: "org-fresh" };
-  const connection = connectedAs(await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: "org-fresh", reach: ["fresh"], blob: blobFor("fresh", Option.none()) }));
+  const connection = connectedAs(
+    await run("connection:connect", { requested: [...SERVER_RESOURCES], organization: "org-fresh", reach: ["fresh"], blob: blobFor("fresh", Option.none()) }),
+  );
   await allow(connection, caller.holder, [{ ...DEPLOY, instance: "fresh", permission: "administer" }]);
   const create = (name: string) => run("servers:create", { connection, caller, spec: { name, hosting: { kind: "managed", region: "aws-us-east-1" } } });
   for (const name of ["other", "jive-server", "FRESH"]) expect(await create(name)).toMatchObject({ status: "refused" });
@@ -188,19 +225,31 @@ test("an organization's owner may be given the right to create its server, and o
 
 describe("the Convex CLI's device sign-in", () => {
   const OWNER = "owner";
-  const answering = (path: string, answer: () => Response) => { cloud.maybeOverride = Option.some({ path, answer }); };
+  const answering = (path: string, answer: () => Response) => {
+    cloud.maybeOverride = Option.some({ path, answer });
+  };
   /** What an organization's server hands poll: its organization, reaching the GitHub owner of its repositories. */
   const usesOf = (organization: string) => [{ organization, reach: [`${organization}-github-owner`] }];
   const start = (organization = "acme") => run("deviceSignIn:start", { owner: OWNER, organization, requested: [...SERVER_RESOURCES] });
   /** The id of a sign-in that started; throws for a refusal, naming it. */
-  const startedAs = (answer: unknown) => Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("started"), requestId: Schema.String }))(answer).requestId;
-  const connectionOf = (answer: unknown) => Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connectionId: Schema.String }))(answer).connectionId;
+  const startedAs = (answer: unknown) =>
+    Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("started"), requestId: Schema.String }))(answer).requestId;
+  const connectionOf = (answer: unknown) =>
+    Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connectionId: Schema.String }))(answer).connectionId;
   const poll = (requestId: string, organization = "acme") => run("deviceSignIn:poll", { owner: OWNER, requestId, organization, uses: usesOf(organization) });
-  const permitPoll = () => t.run(async ({ db }) => {
-    const { _id, state } = Option.getOrThrow(Option.fromNullOr(await db.query("deviceSignIns").withIndex("by_owner", (q) => q.eq("owner", OWNER)).unique()));
-    if (state.status !== "waiting") throw new Error("Expected a waiting sign-in");
-    await db.patch(_id, { state: { ...state, pollAt: Date.now() - 1 } });
-  });
+  const permitPoll = () =>
+    t.run(async ({ db }) => {
+      const { _id, state } = Option.getOrThrow(
+        Option.fromNullOr(
+          await db
+            .query("deviceSignIns")
+            .withIndex("by_owner", (q) => q.eq("owner", OWNER))
+            .unique(),
+        ),
+      );
+      if (state.status !== "waiting") throw new Error("Expected a waiting sign-in");
+      await db.patch(_id, { state: { ...state, pollAt: Date.now() - 1 } });
+    });
   /** A sign-in the person approves at once. */
   const signIn = async (organization = "acme") => {
     const requestId = startedAs(await start(organization));
@@ -214,7 +263,13 @@ describe("the Convex CLI's device sign-in", () => {
 
   test("shows Convex's page and code, keeps the device code sealed, and once approved seals a team token and deletes the personal one", async () => {
     const begun = await start();
-    expect(begun).toMatchObject({ status: "started", userCode: USER_CODE, verificationUrl: VERIFICATION_URL, verificationUrlComplete: `${VERIFICATION_URL}?user_code=${USER_CODE}`, pollAfterMs: 5000 });
+    expect(begun).toMatchObject({
+      status: "started",
+      userCode: USER_CODE,
+      verificationUrl: VERIFICATION_URL,
+      verificationUrlComplete: `${VERIFICATION_URL}?user_code=${USER_CODE}`,
+      pollAfterMs: 5000,
+    });
     expect(formsTo("/oauth2/device_authorization")).toEqual([{ client_id: CLIENT_ID, scope: "openid" }]);
     const requestId = startedAs(begun);
     expect(JSON.stringify(begun)).not.toContain(DEVICE_CODE);
@@ -227,7 +282,9 @@ describe("the Convex CLI's device sign-in", () => {
     await permitPoll();
     cloud.device = "slow_down";
     expect(await poll(requestId)).toEqual({ status: "pending", pollAfterMs: 10000 });
-    expect(formsTo("/oauth2/token")).toEqual([1, 2].map(() => ({ client_id: CLIENT_ID, grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: DEVICE_CODE })));
+    expect(formsTo("/oauth2/token")).toEqual(
+      [1, 2].map(() => ({ client_id: CLIENT_ID, grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: DEVICE_CODE })),
+    );
     expect(issuedTokens("personal")).toEqual([]);
 
     await permitPoll();
@@ -245,7 +302,9 @@ describe("the Convex CLI's device sign-in", () => {
     expect(liveTokens("personal")).toEqual([]);
     expect(personalEndsAt).toBeGreaterThanOrEqual(signedInAt + 35 * 60 * 1000);
     expect(personalEndsAt).toBeLessThanOrEqual(Date.now() + 35 * 60 * 1000);
-    expect(minted()).toEqual([expect.objectContaining({ maybeTeam: Option.some(TEAM), maybeExpiresAt: Option.none(), name: expect.stringMatching(/^jive-acme-/) })]);
+    expect(minted()).toEqual([
+      expect.objectContaining({ maybeTeam: Option.some(TEAM), maybeExpiresAt: Option.none(), name: expect.stringMatching(/^jive-acme-/) }),
+    ]);
     expect(callsTo("/create_personal_access_token").map(({ maybeAuthorization }) => maybeAuthorization)).toEqual([Option.some(`Bearer ${device.secret}`)]);
     expect(callsTo("/create_access_token").map(({ maybeAuthorization, body }) => ({ maybeAuthorization, body: wire(body) }))).toEqual([
       { maybeAuthorization: Option.some(`Bearer ${personal.secret}`), body: { name: first(minted()).name } },
@@ -257,10 +316,19 @@ describe("the Convex CLI's device sign-in", () => {
     // The connection is the organization's, reaches its one server, and holds no token where it can be read.
     const connection = connectionOf(connected);
     expect(first(await connectionsOf("acme"))).toMatchObject({
-      _id: connection, reach: ["acme"], account: { id: String(TEAM), name: `Convex team ${TEAM}` }, resources: SERVER_RESOURCES, refreshable: false, ...wire('{"expiresAt":null}'),
+      _id: connection,
+      reach: ["acme"],
+      account: { id: String(TEAM), name: `Convex team ${TEAM}` },
+      resources: SERVER_RESOURCES,
+      refreshable: false,
+      ...wire('{"expiresAt":null}'),
     });
     for (const secret of secrets()) {
-      expect(JSON.stringify(await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), signIns: await ctx.db.query("deviceSignIns").collect() })))).not.toContain(secret);
+      expect(
+        JSON.stringify(
+          await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), signIns: await ctx.db.query("deviceSignIns").collect() })),
+        ),
+      ).not.toContain(secret);
       expect(JSON.stringify(connected)).not.toContain(secret);
     }
 
@@ -275,7 +343,11 @@ describe("the Convex CLI's device sign-in", () => {
   test("refuses a server whose deployment is in another team than the organization's project, and deletes every token it made", async () => {
     process.env["CONVEX_CLOUD_URL"] = "https://d-elsewhere.convex.cloud";
     expect(await signIn()).toEqual(refusedFor("notTheServersTeam"));
-    expect(issuedTokens("team").filter(({ secret }) => secret !== TOKEN).map(({ maybeTeam }) => maybeTeam)).toEqual([Option.some(OTHER_TEAM)]);
+    expect(
+      issuedTokens("team")
+        .filter(({ secret }) => secret !== TOKEN)
+        .map(({ maybeTeam }) => maybeTeam),
+    ).toEqual([Option.some(OTHER_TEAM)]);
     expect(minted()).toEqual([]);
     expect(issuedTokens("personal")).toHaveLength(1);
     expect(liveTokens("personal")).toEqual([]);
@@ -378,7 +450,18 @@ describe("the Convex CLI's device sign-in", () => {
   });
 
   test.each([
-    { name: "with another status than 200", answer: () => Response.json({ issuer: api.url.origin, device_authorization_endpoint: `${api.url.origin}/oauth2/device_authorization`, token_endpoint: `${api.url.origin}/oauth2/token` }, { status: 203 }) },
+    {
+      name: "with another status than 200",
+      answer: () =>
+        Response.json(
+          {
+            issuer: api.url.origin,
+            device_authorization_endpoint: `${api.url.origin}/oauth2/device_authorization`,
+            token_endpoint: `${api.url.origin}/oauth2/token`,
+          },
+          { status: 203 },
+        ),
+    },
     { name: "with no endpoints", answer: () => Response.json({ issuer: api.url.origin }) },
     { name: "with no JSON", answer: () => new Response("<html></html>") },
   ])("refuses a discovery document answered $name", async ({ answer }) => {
@@ -419,7 +502,11 @@ describe("the Convex CLI's device sign-in", () => {
   test.each([
     { name: "an error RFC 8628 doesn't name", answer: () => Response.json({ error: "server_error" }, { status: 400 }), code: "signInRefused" },
     { name: "an error beside a token", answer: () => Response.json({ error: "invalid_grant", access_token: "leaked" }), code: "signInRefused" },
-    { name: "a token with another status than 200", answer: () => Response.json({ access_token: "leaked", token_type: "Bearer" }, { status: 202 }), code: "signInRefused" },
+    {
+      name: "a token with another status than 200",
+      answer: () => Response.json({ access_token: "leaked", token_type: "Bearer" }, { status: 202 }),
+      code: "signInRefused",
+    },
     { name: "an empty token", answer: () => Response.json({ access_token: "", token_type: "Bearer" }), code: "convexUnusable" },
     { name: "no token", answer: () => Response.json({ token_type: "Bearer" }), code: "convexUnusable" },
     { name: "a token that is no bearer token", answer: () => Response.json({ access_token: "leaked", token_type: "mac" }), code: "convexUnusable" },
@@ -470,7 +557,10 @@ describe("the Convex CLI's device sign-in", () => {
     const written: Array<string> = [];
     const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
     const originals = methods.map((name) => ({ name, original: console[name] }));
-    for (const name of methods) console[name] = (...args: Array<unknown>) => { written.push(args.map((one) => typeof one === "string" ? one : `${JSON.stringify(one)} ${String(one)}`).join(" ")); };
+    for (const name of methods)
+      console[name] = (...args: Array<unknown>) => {
+        written.push(args.map((one) => (typeof one === "string" ? one : `${JSON.stringify(one)} ${String(one)}`)).join(" "));
+      };
     try {
       const connection = connectionOf(await signIn());
       cloud.maybeFailing = Option.some("create_access_token");

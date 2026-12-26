@@ -36,21 +36,31 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
   },
   approve: async (ctx, { organization, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
     const answer = await ctx.runAction(api.connection.connect, {
-      organization, reach: [organization], requested,
+      organization,
+      reach: [organization],
+      requested,
       blob: blobOfDeviceSignIn({ deviceCode, serverName: organization, serverUrl: env.CONVEX_CLOUD_URL, ownProject: JIVE_SERVER_PROJECT }),
     });
     if (answer.status === "connected") {
       return {
-        status: "connected", account: answer.account.name, maybeConnectionId: Option.some(answer.connection),
-        maybePreviousNotEnded: "previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? Option.some(answer.previousNotEnded) : Option.none(),
+        status: "connected",
+        account: answer.account.name,
+        maybeConnectionId: Option.some(answer.connection),
+        maybePreviousNotEnded:
+          "previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? Option.some(answer.previousNotEnded) : Option.none(),
       };
     }
     switch (answer.reason) {
-      case connectingFailed(REFUSALS.pending): return { status: "retry", extraMs: 0 };
-      case connectingFailed(REFUSALS.slowDown): return { status: "retry", extraMs: SLOW_DOWN_MS };
-      case connectingFailed(REFUSALS.denied): return { status: "denied", reason: REFUSALS.denied };
-      case connectingFailed(REFUSALS.expired): return { status: "expired" };
-      default: return { status: "refused", reason: answer.reason };
+      case connectingFailed(REFUSALS.pending):
+        return { status: "retry", extraMs: 0 };
+      case connectingFailed(REFUSALS.slowDown):
+        return { status: "retry", extraMs: SLOW_DOWN_MS };
+      case connectingFailed(REFUSALS.denied):
+        return { status: "denied", reason: REFUSALS.denied };
+      case connectingFailed(REFUSALS.expired):
+        return { status: "expired" };
+      default:
+        return { status: "refused", reason: answer.reason };
     }
   },
 });

@@ -56,12 +56,14 @@ export const JIVE_SERVER_PROJECT = "jive-server";
  * What the device sign-in brings `connection.connect`: the device code, and the organization's server, which the
  * component names from the deployment it runs on (`deviceSignIn.ts`).
  */
-const DeviceSignIn = Schema.fromJsonString(Schema.Struct({
-  deviceCode: Schema.NonEmptyString,
-  serverName: Schema.NonEmptyString,
-  serverUrl: Schema.NonEmptyString,
-  ownProject: Schema.NonEmptyString,
-}));
+const DeviceSignIn = Schema.fromJsonString(
+  Schema.Struct({
+    deviceCode: Schema.NonEmptyString,
+    serverName: Schema.NonEmptyString,
+    serverUrl: Schema.NonEmptyString,
+    ownProject: Schema.NonEmptyString,
+  }),
+);
 export type DeviceSignIn = typeof DeviceSignIn.Type;
 
 export const deviceSignInOfBlob = Schema.decodeUnknownOption(DeviceSignIn);
@@ -79,8 +81,8 @@ export function deploymentNameOf(url: string): Option.Option<string> {
   const parsed = new URL(url);
   const labels = parsed.hostname.split(".");
   // Only an origin: no path, query, port or credentials.
-  const isCloudAddress = parsed.protocol === "https:" && parsed.origin === url
-    && (labels.length === 3 || labels.length === 4) && parsed.hostname.endsWith(".convex.cloud");
+  const isCloudAddress =
+    parsed.protocol === "https:" && parsed.origin === url && (labels.length === 3 || labels.length === 4) && parsed.hostname.endsWith(".convex.cloud");
   return isCloudAddress ? Option.filter(Arr.head(labels), (name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) : Option.none();
 }
 
@@ -98,25 +100,36 @@ export function* teamTokenFor(input: {
 }): Effect.fn.Return<{ readonly team: number; readonly teamToken: string }, SignInRefused, ManagementApi | OAuthServer> {
   const oauth = yield* OAuthServer;
   const api = yield* ManagementApi;
-  const deviceToken = yield* pipe(Effect.gen(() => oauth.deviceAccessToken(input.deviceCode)), Effect.mapError(refusedBySignInServer));
+  const deviceToken = yield* pipe(
+    Effect.gen(() => oauth.deviceAccessToken(input.deviceCode)),
+    Effect.mapError(refusedBySignInServer),
+  );
   const expiresAt = (yield* Clock.currentTimeMillis) + PERSONAL_TOKEN_LIFETIME_MINUTES * 60 * 1000;
   return yield* Effect.acquireUseRelease(
     pipe(
       Effect.gen(() => api.createPersonalAccessToken({ token: deviceToken, name: `jive-sign-in-${crypto.randomUUID()}`, expiresAt })),
       Effect.mapError(() => refused("signInRefused")),
     ),
-    (personal) => Effect.gen(function* () {
-      const maybeTeam = yield* pipe(Effect.gen(() => api.teamOfDeployment({ token: personal, deployment: input.deployment })), Effect.mapError(() => refused("convexUnusable")));
-      if (Option.isNone(maybeTeam)) return yield* Effect.fail(refused("serverUnseen"));
-      const name = `jive-${input.serverName}-${crypto.randomUUID()}`;
-      const teamToken = yield* pipe(Effect.gen(() => api.createTeamAccessToken({ token: personal, team: maybeTeam.value, name })), Effect.mapError(() => refused("noTeamToken")));
-      return { team: maybeTeam.value, teamToken };
-    }),
-    (personal, exit) => Effect.gen(function* () {
-      const deleted = yield* Effect.result(Effect.gen(() => api.deletePersonalAccessToken({ token: personal })));
-      if (Result.isSuccess(deleted)) return;
-      if (Exit.isSuccess(exit)) yield* Effect.ignore(Effect.gen(() => api.deleteTeamAccessToken({ token: exit.value.teamToken, team: exit.value.team })));
-      return yield* Effect.fail(refused("personalTokenKept"));
-    }),
+    (personal) =>
+      Effect.gen(function* () {
+        const maybeTeam = yield* pipe(
+          Effect.gen(() => api.teamOfDeployment({ token: personal, deployment: input.deployment })),
+          Effect.mapError(() => refused("convexUnusable")),
+        );
+        if (Option.isNone(maybeTeam)) return yield* Effect.fail(refused("serverUnseen"));
+        const name = `jive-${input.serverName}-${crypto.randomUUID()}`;
+        const teamToken = yield* pipe(
+          Effect.gen(() => api.createTeamAccessToken({ token: personal, team: maybeTeam.value, name })),
+          Effect.mapError(() => refused("noTeamToken")),
+        );
+        return { team: maybeTeam.value, teamToken };
+      }),
+    (personal, exit) =>
+      Effect.gen(function* () {
+        const deleted = yield* Effect.result(Effect.gen(() => api.deletePersonalAccessToken({ token: personal })));
+        if (Result.isSuccess(deleted)) return;
+        if (Exit.isSuccess(exit)) yield* Effect.ignore(Effect.gen(() => api.deleteTeamAccessToken({ token: exit.value.teamToken, team: exit.value.team })));
+        return yield* Effect.fail(refused("personalTokenKept"));
+      }),
   );
 }

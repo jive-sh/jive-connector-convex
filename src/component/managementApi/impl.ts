@@ -39,7 +39,10 @@ interface Request {
 }
 
 class ManagementApiImpl implements IManagementApi {
-  constructor(private readonly url: string, private readonly client: HttpClient.HttpClient) {}
+  constructor(
+    private readonly url: string,
+    private readonly client: HttpClient.HttpClient,
+  ) {}
 
   /** Sends the request with `token`. A failure names the call, never the request: it holds the token. */
   private *execute(input: Request): Effect.fn.Return<HttpClientResponse.HttpClientResponse, ManagementRequestFailed> {
@@ -50,16 +53,25 @@ class ManagementApiImpl implements IManagementApi {
   }
 
   /** The answer's JSON in `schema`'s shape, or none for a status in `absentWhen`. Every other failure names the call, never the reply. */
-  private *ask<A>(input: Request & { readonly schema: Schema.Codec<A, unknown>; readonly absentWhen: ReadonlyArray<number> }): Effect.fn.Return<Option.Option<A>, ManagementRequestFailed> {
+  private *ask<A>(
+    input: Request & { readonly schema: Schema.Codec<A, unknown>; readonly absentWhen: ReadonlyArray<number> },
+  ): Effect.fn.Return<Option.Option<A>, ManagementRequestFailed> {
     const failed = (detail: string) => requestFailed({ purpose: input.purpose, detail });
     const response = yield* this.execute(input);
     if (input.absentWhen.includes(response.status)) return Option.none();
     if (response.status < 200 || response.status >= 300) return yield* Effect.fail(refusedWith({ purpose: input.purpose, status: response.status }));
-    return Option.some(yield* pipe(
-      response.json,
-      Effect.mapError(() => failed("its answer is not JSON")),
-      Effect.flatMap(flow(Schema.decodeUnknownEffect(input.schema), Effect.mapError(() => failed("its answer is not in the shape Jive reads")))),
-    ));
+    return Option.some(
+      yield* pipe(
+        response.json,
+        Effect.mapError(() => failed("its answer is not JSON")),
+        Effect.flatMap(
+          flow(
+            Schema.decodeUnknownEffect(input.schema),
+            Effect.mapError(() => failed("its answer is not in the shape Jive reads")),
+          ),
+        ),
+      ),
+    );
   }
 
   private *required<A>(input: Request & { readonly schema: Schema.Codec<A, unknown> }): Effect.fn.Return<A, ManagementRequestFailed> {
@@ -84,7 +96,12 @@ class ManagementApiImpl implements IManagementApi {
   }
 
   *teamOfToken(token: string) {
-    const details = yield* this.required({ token, purpose: "read which team the token belongs to", request: this.get("/token_details"), schema: TeamTokenDetails });
+    const details = yield* this.required({
+      token,
+      purpose: "read which team the token belongs to",
+      request: this.get("/token_details"),
+      schema: TeamTokenDetails,
+    });
     return details.teamId;
   }
 
@@ -95,16 +112,27 @@ class ManagementApiImpl implements IManagementApi {
 
   *createProject({ token, team, slug }: { readonly token: string; readonly team: number; readonly slug: string }) {
     const purpose = `create project "${slug}"`;
-    const project = yield* this.required<ConvexProject>({ token, purpose, request: this.post(`/teams/${team}/create_project`, { projectName: slug }), schema: Project });
+    const project = yield* this.required<ConvexProject>({
+      token,
+      purpose,
+      request: this.post(`/teams/${team}/create_project`, { projectName: slug }),
+      schema: Project,
+    });
     if (project.slug !== slug) return yield* Effect.fail(requestFailed({ purpose, detail: `it was given another slug, and has the id ${project.id}` }));
     return project;
   }
 
   *productionDeployments({ token, project }: { readonly token: string; readonly project: ConvexProject }) {
     const purpose = `list the deployments of project "${project.slug}"`;
-    const deployments = yield* this.required({ token, purpose, request: this.get(`/projects/${project.id}/list_deployments`), schema: Schema.Array(ListedDeployment) });
+    const deployments = yield* this.required({
+      token,
+      purpose,
+      request: this.get(`/projects/${project.id}/list_deployments`),
+      schema: Schema.Array(ListedDeployment),
+    });
     return deployments.flatMap((deployment): ReadonlyArray<ConvexCloudDeployment> =>
-      deployment.kind === "cloud" && deployment.deploymentType === "prod" ? [{ name: deployment.name, url: deployment.deploymentUrl }] : []);
+      deployment.kind === "cloud" && deployment.deploymentType === "prod" ? [{ name: deployment.name, url: deployment.deploymentUrl }] : [],
+    );
   }
 
   *createProductionDeployment({ token, project, region }: { readonly token: string; readonly project: ConvexProject; readonly region: string }) {
@@ -117,7 +145,11 @@ class ManagementApiImpl implements IManagementApi {
   *createDeployKey({ token, deployment, keyName }: { readonly token: string; readonly deployment: ConvexCloudDeployment; readonly keyName: string }) {
     const purpose = `create a deploy key for ${deployment.name}`;
     const expiresAt = (yield* Clock.currentTimeMillis) + DEPLOY_KEY_LIFETIME_MS;
-    const request = this.post(`/deployments/${encodeURIComponent(deployment.name)}/create_deploy_key`, { name: keyName, expiresAt, allowedActions: DEPLOY_KEY_ACTIONS });
+    const request = this.post(`/deployments/${encodeURIComponent(deployment.name)}/create_deploy_key`, {
+      name: keyName,
+      expiresAt,
+      allowedActions: DEPLOY_KEY_ACTIONS,
+    });
     const { deployKey } = yield* this.required({ token, purpose, request, schema: DeployKey });
     return { deployKey, expiresAt };
   }
@@ -137,12 +169,20 @@ class ManagementApiImpl implements IManagementApi {
   *teamOfDeployment({ token, deployment }: { readonly token: string; readonly deployment: string }) {
     // A deployment the account can't see may be answered as forbidden or as not found; either way no team holds it for this account.
     const maybeFound = yield* this.ask({
-      token, purpose: `look up deployment ${deployment}`, request: this.get(`/deployments/${encodeURIComponent(deployment)}`),
-      schema: Schema.Struct({ projectId: Schema.Number }), absentWhen: [403, 404],
+      token,
+      purpose: `look up deployment ${deployment}`,
+      request: this.get(`/deployments/${encodeURIComponent(deployment)}`),
+      schema: Schema.Struct({ projectId: Schema.Number }),
+      absentWhen: [403, 404],
     });
     if (Option.isNone(maybeFound)) return Option.none();
     const { projectId } = maybeFound.value;
-    const project = yield* this.required({ token, purpose: `look up project ${projectId}`, request: this.get(`/projects/${projectId}`), schema: Schema.Struct({ teamId: Schema.Number }) });
+    const project = yield* this.required({
+      token,
+      purpose: `look up project ${projectId}`,
+      request: this.get(`/projects/${projectId}`),
+      schema: Schema.Struct({ teamId: Schema.Number }),
+    });
     return Option.some(project.teamId);
   }
 
@@ -161,6 +201,10 @@ class ManagementApiImpl implements IManagementApi {
 }
 
 /** The Management API at `url`: Convex's own, or a test's fake. */
-export const managementApiLayer = (url: string) => Layer.effect(ManagementApi, Effect.gen(function* () {
-  return new ManagementApiImpl(url, yield* HttpClient.HttpClient);
-}));
+export const managementApiLayer = (url: string) =>
+  Layer.effect(
+    ManagementApi,
+    Effect.gen(function* () {
+      return new ManagementApiImpl(url, yield* HttpClient.HttpClient);
+    }),
+  );

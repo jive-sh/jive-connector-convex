@@ -4,28 +4,34 @@ import { DEVICE_GRANT, DEVICE_SCOPE, DISCOVERY_PATH, OAUTH_CLIENT_ID } from "../
 import { OAuthServer, SignInServerFailed, type IOAuthServer } from "./interface";
 
 /** The endpoints a device sign-in uses: OpenID Connect Discovery 1.0 section 3, and RFC 8628 section 4. */
-const Discovery = Schema.fromJsonString(Schema.Struct({
-  issuer: Schema.String,
-  device_authorization_endpoint: Schema.String,
-  token_endpoint: Schema.String,
-}));
+const Discovery = Schema.fromJsonString(
+  Schema.Struct({
+    issuer: Schema.String,
+    device_authorization_endpoint: Schema.String,
+    token_endpoint: Schema.String,
+  }),
+);
 
 /** RFC 8628 section 3.2. */
-const DeviceAuthorizationAnswer = Schema.fromJsonString(Schema.Struct({
-  device_code: Schema.String,
-  user_code: Schema.String,
-  verification_uri: Schema.String,
-  verification_uri_complete: Schema.OptionFromOptionalKey(Schema.String),
-  expires_in: Schema.Number,
-  interval: Schema.OptionFromOptionalKey(Schema.Number),
-}));
+const DeviceAuthorizationAnswer = Schema.fromJsonString(
+  Schema.Struct({
+    device_code: Schema.String,
+    user_code: Schema.String,
+    verification_uri: Schema.String,
+    verification_uri_complete: Schema.OptionFromOptionalKey(Schema.String),
+    expires_in: Schema.Number,
+    interval: Schema.OptionFromOptionalKey(Schema.Number),
+  }),
+);
 
 /** RFC 6749 sections 5.1 and 5.2, which RFC 8628 section 3.5 answers with: a pending sign-in is an `error` with HTTP 400. */
-const TokenAnswer = Schema.fromJsonString(Schema.Struct({
-  access_token: Schema.OptionFromOptionalKey(Schema.String),
-  token_type: Schema.OptionFromOptionalKey(Schema.String),
-  error: Schema.OptionFromOptionalKey(Schema.String),
-}));
+const TokenAnswer = Schema.fromJsonString(
+  Schema.Struct({
+    access_token: Schema.OptionFromOptionalKey(Schema.String),
+    token_type: Schema.OptionFromOptionalKey(Schema.String),
+    error: Schema.OptionFromOptionalKey(Schema.String),
+  }),
+);
 
 /** RFC 8628 section 3.5's errors while the person hasn't finished. */
 const DEVICE_ERRORS: Readonly<Record<string, SignInServerFailed["code"]>> = {
@@ -52,7 +58,10 @@ const failed = (code: SignInServerFailed["code"], detail: string) => new SignInS
 
 class OAuthServerImpl implements IOAuthServer {
   /** `address` is the issuer: Convex's sign-in server, or a test's fake on this machine. */
-  constructor(private readonly address: string, private readonly client: HttpClient.HttpClient) {}
+  constructor(
+    private readonly address: string,
+    private readonly client: HttpClient.HttpClient,
+  ) {}
 
   /** One request. A failure names the call, never the request: a form holds the device code. */
   private *exchange(input: { readonly request: HttpClientRequest.HttpClientRequest; readonly doing: string }): Effect.fn.Return<Answer, SignInServerFailed> {
@@ -67,7 +76,11 @@ class OAuthServerImpl implements IOAuthServer {
     );
   }
 
-  private *postForm(input: { readonly url: string; readonly form: Readonly<Record<string, string>>; readonly doing: string }): Effect.fn.Return<Answer, SignInServerFailed> {
+  private *postForm(input: {
+    readonly url: string;
+    readonly form: Readonly<Record<string, string>>;
+    readonly doing: string;
+  }): Effect.fn.Return<Answer, SignInServerFailed> {
     const request = pipe(HttpClientRequest.post(input.url), HttpClientRequest.bodyUrlParams({ client_id: OAUTH_CLIENT_ID, ...input.form }));
     return yield* this.exchange({ request, doing: input.doing });
   }
@@ -81,7 +94,8 @@ class OAuthServerImpl implements IOAuthServer {
     const answer = yield* this.exchange({ request: HttpClientRequest.get(`${this.address}${DISCOVERY_PATH}`), doing });
     if (answer.status !== 200) return yield* Effect.fail(failed("unusable", `${doing}: Convex's discovery document answered HTTP ${answer.status}`));
     const maybeDocument = Schema.decodeUnknownOption(Discovery)(answer.text);
-    if (Option.isNone(maybeDocument)) return yield* Effect.fail(failed("unusable", `${doing}: Convex's discovery document names no device and token endpoints`));
+    if (Option.isNone(maybeDocument))
+      return yield* Effect.fail(failed("unusable", `${doing}: Convex's discovery document names no device and token endpoints`));
     const { issuer, device_authorization_endpoint: device, token_endpoint: token } = maybeDocument.value;
     const origin = new URL(this.address).origin;
     const onIssuer = (endpoint: string) => URL.canParse(endpoint) && new URL(endpoint).origin === origin;
@@ -102,9 +116,16 @@ class OAuthServerImpl implements IOAuthServer {
     if (Option.isNone(maybeGrant)) return yield* Effect.fail(failed("unusable", `${doing}: Convex's answer isn't a device sign-in`));
     const grant = maybeGrant.value;
     const interval = Option.getOrElse(grant.interval, () => DEVICE_INTERVAL_SECONDS);
-    if (!DEVICE_CODE.test(grant.device_code) || !USER_CODE.test(grant.user_code)
-      || !Number.isSafeInteger(interval) || interval < 1 || interval > LONGEST_INTERVAL_SECONDS
-      || !Number.isSafeInteger(grant.expires_in) || grant.expires_in < 1 || grant.expires_in > LONGEST_DEVICE_SECONDS) {
+    if (
+      !DEVICE_CODE.test(grant.device_code) ||
+      !USER_CODE.test(grant.user_code) ||
+      !Number.isSafeInteger(interval) ||
+      interval < 1 ||
+      interval > LONGEST_INTERVAL_SECONDS ||
+      !Number.isSafeInteger(grant.expires_in) ||
+      grant.expires_in < 1 ||
+      grant.expires_in > LONGEST_DEVICE_SECONDS
+    ) {
       return yield* Effect.fail(failed("unusable", `${doing}: Convex returned a device sign-in outside RFC 8628's bounds`));
     }
     return {
@@ -138,4 +159,7 @@ class OAuthServerImpl implements IOAuthServer {
 
 /** Convex's sign-in server at `address`, or a test's fake. */
 export const oauthServerLayer = (address: string): Layer.Layer<OAuthServer, never, HttpClient.HttpClient> =>
-  Layer.effect(OAuthServer, Effect.map(HttpClient.HttpClient, (client) => new OAuthServerImpl(address, client)));
+  Layer.effect(
+    OAuthServer,
+    Effect.map(HttpClient.HttpClient, (client) => new OAuthServerImpl(address, client)),
+  );
