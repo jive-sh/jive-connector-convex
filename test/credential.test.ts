@@ -33,5 +33,5 @@ describe("credentialFor", () => {
 });
 
 test("Convex signs in by a device code, then is done", () => {
-  expect(convexIdentity).toEqual({ system: "convex", name: "Convex", connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } });
+  expect(convexIdentity).toEqual({ system: "convex", name: "Convex", signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } }, reach: "account", passkeySites: [] });
 });

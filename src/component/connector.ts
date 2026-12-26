@@ -24,4 +24,5 @@ export const startConvexDevice = convex.startDevice;
 export const connector: ReturnType<typeof defineConnector<readonly [typeof backendHost], ManagedCredential>> = defineConnector({
   providers: [backendHost],
   system: convex,
+  requireAccountActivation: () => false,
 });

@@ -74,6 +74,8 @@ export const cloud = {
   discovery: {} as Record<string, string>,
   /** Part of a path whose calls are answered with an error. */
   failing: undefined as string | undefined,
+  /** What every call made with the sign-in's token is answered with, however good the token. */
+  everyCall: undefined as (() => Response) | undefined,
   notJson: false,
   /** Whether `/token_details` calls every token a project token. */
   projectToken: false,
@@ -109,7 +111,7 @@ export function resetCloud(): void {
   Object.assign(cloud, {
     projects: [], deployments: [], deployKeys: [], issued: [], live: new Map(), memberOf: [TEAM, OTHER_TEAM],
     device: "authorization_pending", approvesEveryDeviceCode: false, verificationUrl: VERIFICATION_URL, discovery: {},
-    failing: undefined, notJson: false, projectToken: false, writes: 0, seen: [],
+    failing: undefined, everyCall: undefined, notJson: false, projectToken: false, writes: 0, seen: [],
   });
   addServer("jive-server", 1);
   addServer("acme", 2);
@@ -178,6 +180,7 @@ const deploymentAnswer = (deployment: Deployment) => ({
 async function managementApi(request: Request, path: string, body: string): Promise<Response> {
   const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
   const token = cloud.live.get(bearer);
+  if (cloud.everyCall !== undefined) return cloud.everyCall();
   if (token === undefined || (token.expiresAt !== null && token.expiresAt <= Date.now())) return Response.json({ message: LEAK }, { status: 401 });
   if (cloud.notJson) return new Response(`<html>${LEAK}</html>`);
   if (cloud.failing !== undefined && path.includes(cloud.failing)) return Response.json({ message: LEAK }, { status: 500 });

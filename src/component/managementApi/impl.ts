@@ -25,6 +25,10 @@ const DeployKey = Schema.Struct({ deployKey: Schema.String });
 /** What `create_personal_access_token` and `create_access_token` answer: the new token. */
 const NewAccessToken = Schema.Struct({ accessToken: Schema.NonEmptyString });
 
+/** The failure of an answer Convex refused a call with, by its status. */
+const refusedWith = ({ purpose, status }: { readonly purpose: string; readonly status: number }): ManagementRequestFailed =>
+  new ManagementRequestFailed({ purpose, detail: `it answered HTTP ${status}`, ...(status === 401 ? { signInExpired: true as const } : {}) });
+
 interface Request {
   readonly token: string;
   readonly purpose: string;
@@ -50,7 +54,7 @@ class ManagementApiImpl implements IManagementApi {
     const failed = (detail: string) => new ManagementRequestFailed({ purpose: input.purpose, detail });
     const response = yield* this.execute(input);
     if ((input.absentWhen ?? [404]).includes(response.status)) return Option.none();
-    if (response.status < 200 || response.status >= 300) return yield* Effect.fail(failed(`it answered HTTP ${response.status}`));
+    if (response.status < 200 || response.status >= 300) return yield* Effect.fail(refusedWith({ purpose: input.purpose, status: response.status }));
     const json = yield* pipe(response.json, Effect.mapError(() => failed("its answer is not JSON")));
     const decoded = yield* pipe(Schema.decodeUnknownEffect(input.schema)(json), Effect.mapError(() => failed("its answer is not in the shape Jive reads")));
     return Option.some(decoded);
@@ -66,7 +70,7 @@ class ManagementApiImpl implements IManagementApi {
   private *send(input: Request & { readonly alsoDone: ReadonlyArray<number> }): Effect.fn.Return<void, ManagementRequestFailed> {
     const response = yield* this.execute(input);
     if ((response.status >= 200 && response.status < 300) || input.alsoDone.includes(response.status)) return;
-    return yield* Effect.fail(new ManagementRequestFailed({ purpose: input.purpose, detail: `it answered HTTP ${response.status}` }));
+    return yield* Effect.fail(refusedWith({ purpose: input.purpose, status: response.status }));
   }
 
   private get(path: string) {

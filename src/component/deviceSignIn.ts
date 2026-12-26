@@ -1,5 +1,5 @@
-import { Effect, Result } from "effect";
-import { defineDeviceSignIn, type DeviceSignInAttempt } from "jive-abstract-connector";
+import { Effect, Option, Result } from "effect";
+import { defineDeviceSignIn, DeviceVerification, type DeviceSignInAttempt } from "jive-abstract-connector";
 import { convexIdentity } from "../identity";
 import { CONVEX_AUTH_URL } from "../oauth-app";
 import { api } from "./_generated/api";
@@ -26,13 +26,13 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
   system: convexIdentity.system,
   name: convexIdentity.name,
   // Convex's sign-in server: the factory refuses a page on any other origin.
-  verificationUrl: CONVEX_AUTH_URL,
-  sealingKey: () => env.CONNECTION_KEY,
+  verification: DeviceVerification.Page({ url: CONVEX_AUTH_URL }),
+  maybeSealingKey: () => Option.fromUndefinedOr(env.CONNECTION_KEY),
   begin: async ({ requested }) => {
     const asked = connector.request(requested);
     if (asked.status === "refused") return asked;
     const started = await Effect.runPromise(Effect.result(startConvexDevice()));
-    return Result.isFailure(started) ? null : started.success;
+    return Result.isFailure(started) ? { status: "failed" } : { status: "granted", grant: started.success };
   },
   approve: async (ctx, { organization, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
     const answer = await ctx.runAction(api.connection.connect, {
@@ -41,8 +41,8 @@ export const { start, poll, present, reserve, cancelStart, activate, claim, fini
     });
     if (answer.status === "connected") {
       return {
-        status: "connected", account: answer.account.name, connectionId: answer.connection,
-        ...("previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? { previousNotEnded: answer.previousNotEnded } : {}),
+        status: "connected", account: answer.account.name, maybeConnectionId: Option.some(answer.connection),
+        maybePreviousNotEnded: "previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? Option.some(answer.previousNotEnded) : Option.none(),
       };
     }
     switch (answer.reason) {

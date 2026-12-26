@@ -423,3 +423,30 @@ test("connection.schema exposes the backend-host provider and server resource ty
     },
   ]);
 });
+
+describe("the account's status", () => {
+  const status = async () => (await t.query(makeFunctionReference<"query">("connection:forOrganization"), { organization: "org-acme" }))[0].status;
+  beforeEach(() => allow(acme, DEPLOYER.holder, [DEPLOY]));
+
+  test("is expired once Convex refuses the token, until the person signs in again", async () => {
+    expect(await status()).toEqual({ _tag: "Connected" });
+    cloud.everyCall = () => Response.json({ code: "Unauthorized" }, { status: 401 });
+    const answer = await issue();
+    expect(answer).toMatchObject({ status: "refused", reason: expect.stringContaining("sign in again") });
+    expect(await status()).toEqual({ _tag: "SignInExpired" });
+    cloud.everyCall = undefined;
+    expect(await connect("acme")).toBe(acme);
+    expect(await status()).toEqual({ _tag: "Connected" });
+  });
+
+  test.each([
+    { name: "a missing permission", answer: () => Response.json({ code: "Forbidden" }, { status: 403 }) },
+    { name: "a rate limit", answer: () => new Response(null, { status: 429 }) },
+    { name: "an outage", answer: () => new Response(null, { status: 503 }) },
+    { name: "an answer that isn't JSON", answer: () => new Response("<html></html>") },
+  ])("stays connected after $name", async ({ answer }) => {
+    cloud.everyCall = answer;
+    expect(await issue()).toMatchObject({ status: "refused" });
+    expect(await status()).toEqual({ _tag: "Connected" });
+  });
+});

@@ -2,11 +2,14 @@ import { Context, Data, type Effect, type Option } from "effect";
 
 /**
  * Convex's Management API failed or answered something else. `detail` names the status or the shape, never Convex's
- * reply or the token: a deploy job prints it in a public log.
+ * reply or the token: a deploy job prints it in a public log. `signInExpired`: Convex no longer takes the token, HTTP 401,
+ * which Convex's own CLI answers by asking for a new sign-in
+ * (https://github.com/get-convex/convex-js/blob/main/src/cli/lib/utils/utils.ts). A missing permission is 403.
  */
 export class ManagementRequestFailed extends Data.TaggedError("ManagementRequestFailed")<{
   readonly purpose: string;
   readonly detail: string;
+  readonly signInExpired?: true;
 }> {
   override get message(): string {
     return `Convex could not ${this.purpose}: ${this.detail}`;

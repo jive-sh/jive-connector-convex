@@ -76,6 +76,10 @@ A sign-in the owner declines on Convex's page says "the sign-in was declined on 
 | the Convex team that holds this organization's server doesn't hold it as the production deployment of the organization's project | The server's deployment belongs to another project, or isn't that project's production deployment. |
 | Jive's own server's project is no organization's | The sign-in was for Jive's own server. |
 
+### Account status
+
+`connection.forOrganization` answers each account's `status`: `Connected` or `SignInExpired`. A sign-in expires when Convex answers a call with HTTP 401, which [Convex's own CLI](https://github.com/get-convex/convex-js/blob/main/src/cli/lib/utils/utils.ts) answers by asking for a new sign-in. The person signs in again to clear it. A missing permission (403), a rate limit, an outage or a timeout changes nothing. The status changes when a call finds out: nothing asks Convex on a schedule.
+
 ### Call the component directly
 
 An installing app calls `connection.offers` for the resource labels and `connection.request({ requested, replacing })` for the warning. Start the sign-in with `deviceSignIn.start({ owner, organization, requested })` and show the returned page and code. Then call `deviceSignIn.poll({ owner, requestId, organization, uses })` at the returned interval, with `uses` naming the organization. The connection reaches the organization's one server whatever reach `uses` gives. A successful poll returns the connection ID.
