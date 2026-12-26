@@ -18,7 +18,7 @@ const connectingFailed = (reason: string): string => `connecting failed: ${reaso
  * code through the guarded `connection.connect`, so every token first exists inside the component.
  *
  * The connection serves the organization that started the sign-in, which the installing app authorized in `uses`, and
- * the one server its name names: a server's id is its organization's name (jive-abstract-resource-provider-backend-host).
+ * the one server its name names: a server's id is its organization's name (jive-resource-provider-backend-host).
  * That server is the deployment this component runs on, at the address Convex gives every function in
  * `CONVEX_CLOUD_URL`, so no person is asked for it. Whatever reach `uses` gives, the connection reaches exactly that one.
  */

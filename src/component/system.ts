@@ -1,7 +1,7 @@
 import { Effect, Match, Option, Result, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { ConnectorSystem, DeviceCodeGrant, SystemFailure } from "jive-abstract-connector";
-import type { backendHost } from "jive-abstract-resource-provider-backend-host";
+import type { backendHost } from "jive-resource-provider-backend-host";
 import { DEVICE_SCOPE } from "../oauth-app";
 import { convexIdentity } from "../identity";
 import { credentialFor, SERVER_RESOURCES } from "./credential";

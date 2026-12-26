@@ -1,5 +1,5 @@
 import { defineConnector } from "jive-abstract-connector";
-import { backendHost } from "jive-abstract-resource-provider-backend-host";
+import { backendHost } from "jive-resource-provider-backend-host";
 import { CONVEX_AUTH_URL } from "../oauth-app";
 import type { ManagedCredential } from "./managedCredential";
 import { CONVEX_MANAGEMENT_API_URL } from "./managementApi/impl";

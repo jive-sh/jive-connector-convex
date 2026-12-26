@@ -18,7 +18,7 @@ const credential: ManagedCredential = {
   teamToken: TOKEN, team: TEAM, serverName: "acme", maybeServerUrl: Option.some("https://d-acme.convex.cloud"), ownProject: "jive-server", endable: false,
 };
 const call = (changes: Partial<ManagedCredential> = {}) => ({
-  token: { ...credential, ...changes }, ctx: {} as never, immutableIds: null as ReadonlyArray<string> | null, caller: { holder: "repository:r1", organization: "org1" },
+  connection: "conn-1", token: { ...credential, ...changes }, ctx: {} as never, immutableIds: null as ReadonlyArray<string> | null, caller: { holder: "repository:r1", organization: "org1" },
 });
 const system = () => convexSystem({ managementApiUrl: () => `http://127.0.0.1:${api.port}`, authUrl: () => `http://127.0.0.1:${api.port}` });
 const run = async <A, E>(effect: Effect.Effect<A, E>): Promise<any> => {

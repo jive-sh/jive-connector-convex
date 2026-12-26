@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { backendHost } from "jive-abstract-resource-provider-backend-host";
+import { backendHost } from "jive-resource-provider-backend-host";
 import { convexIdentity, credentialFor } from "../src/client";
 import type { RequestedResource } from "../src/component/credential";
 

@@ -2,7 +2,7 @@
 
 A Jive connector for Convex. An organization's owner signs in to Convex once, by the device sign-in Convex's own command line uses, and Jive can then hand each of the organization's deploy jobs a short-lived deploy key for the organization's server. The sign-in leaves Jive one team access token. That token never leaves the component: it is sealed under the installing server's `CONNECTION_KEY`, and every use checks the caller's organization and grant first.
 
-It implements `backendHost` from `jive-abstract-resource-provider-backend-host`. This provider offers `server` with the permissions `deploy` and `administer`. Organization servers built on `jive-abstract-organization` install it under the mount name `backendHostConvex`.
+It implements `backendHost` from `jive-resource-provider-backend-host`. This provider offers `server` with the permissions `deploy` and `administer`. Organization servers built on `jive-abstract-organization` install it under the mount name `backendHostConvex`.
 
 A Jive workflow declares a named `server` and the permissions it needs. Its organization binds the name to a server on its own Convex connector. Only a CI deploy job with a separate `deploy` grant can obtain a deploy key.
 

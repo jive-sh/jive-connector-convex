@@ -406,3 +406,20 @@ test("the server is the only offer and a legacy connection still serves it", asy
     warning: expect.stringContaining("Jive gets a token for the Convex team that holds this organization's server"),
   });
 });
+
+test("connection.schema exposes the backend-host provider and server resource type", async () => {
+  const providers = await t.query(makeFunctionReference<"query">("connection:schema"), {});
+  expect(
+    providers.map((entry: { readonly provider: string; readonly resourceTypes: ReadonlyArray<{ readonly name: string; readonly module: string }> }) => ({
+      provider: entry.provider,
+      resourceTypes: entry.resourceTypes.map(({ name, module }) => ({ name, module })),
+    })),
+  ).toEqual([
+    {
+      provider: "backend-host",
+      resourceTypes: [
+        { name: "server", module: "servers" },
+      ],
+    },
+  ]);
+});
