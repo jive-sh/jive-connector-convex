@@ -61,6 +61,13 @@ interface Cloud {
   projects: Array<Project>;
   deployments: Array<Deployment>;
   deployKeys: Array<MintedKey>;
+  /** Usage readings per deployment name served at `/deployment/<name>/api/v1/get_current_usage`. */
+  usageByDeployment: Map<
+    string,
+    { readonly seedStatus: string; readonly metrics: Readonly<Record<string, { readonly unit: string; readonly usage: { readonly current_month: number } }>> }
+  >;
+  /** Deployments whose `/api/v1/get_current_usage` endpoint should fail with HTTP 503. */
+  failingUsageDeployments: Set<string>;
   /** Every token issued, in order, and the ones Convex still takes. */
   issued: Array<IssuedToken>;
   live: Map<string, IssuedToken>;
@@ -91,6 +98,8 @@ const emptyCloud = (): Cloud => ({
   projects: [],
   deployments: [],
   deployKeys: [],
+  usageByDeployment: new Map(),
+  failingUsageDeployments: new Set(),
   issued: [],
   live: new Map(),
   memberOf: [TEAM, OTHER_TEAM],
@@ -318,6 +327,15 @@ async function managementApi(request: Request, path: string, body: string): Prom
       cloud.projects.push(project);
       return Response.json(project);
     }
+    if (call === "projects") {
+      const items = cloud.projects.filter((one) => one.team === team).map(projectAnswer);
+      return Response.json({ items, pagination: { hasMore: false, ...wire('{"nextCursor":null}') } });
+    }
+    if (call === "list_deployments") {
+      const teamProjectIds = new Set(cloud.projects.filter((one) => one.team === team).map(({ id }) => id));
+      const items = cloud.deployments.filter(({ projectId }) => teamProjectIds.has(projectId)).map(deploymentAnswer);
+      return Response.json({ items, pagination: { hasMore: false, ...wire('{"nextCursor":null}') } });
+    }
     const maybeProject = Arr.findFirst(cloud.projects, (one) => one.team === team && `projects/${one.slug}` === call);
     return Option.isNone(maybeProject) ? new Response("{}", { status: 404 }) : Response.json(maybeProject.value);
   }
@@ -364,6 +382,21 @@ export const serveManagementApi = () =>
       if (Option.isSome(maybeOverride)) return maybeOverride.value.answer();
       if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") return Response.json(discoveryDocument(url.origin));
       if (request.method === "POST" && url.pathname.startsWith("/oauth2/")) return signInServer(url.pathname, new URLSearchParams(body));
+      const maybeUsageMatch = Option.fromNullOr(/^\/deployment\/([^/]+)\/api\/v1\/get_current_usage$/.exec(url.pathname));
+      if (request.method === "GET" && Option.isSome(maybeUsageMatch)) {
+        const deploymentName = decodeURIComponent(Option.getOrElse(Arr.get(maybeUsageMatch.value, 1), () => ""));
+        const maybeConvexAuth = pipe(
+          Option.fromNullOr(request.headers.get("authorization")),
+          Option.filter((header) => header.startsWith("Convex ")),
+          Option.map((header) => header.slice("Convex ".length)),
+          Option.flatMap((secret) => Option.fromUndefinedOr(cloud.live.get(secret))),
+        );
+        if (Option.isNone(maybeConvexAuth)) return Response.json({ message: LEAK }, { status: 401 });
+        if (cloud.failingUsageDeployments.has(deploymentName)) return Response.json({ message: LEAK }, { status: 503 });
+        const maybeUsage = Option.fromUndefinedOr(cloud.usageByDeployment.get(deploymentName));
+        if (Option.isNone(maybeUsage)) return Response.json({ seedStatus: "complete", metrics: {} });
+        return Response.json(maybeUsage.value);
+      }
       return await managementApi(request, url.pathname, body);
     },
   });

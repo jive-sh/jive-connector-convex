@@ -13,8 +13,11 @@ function addressOf(variable: "CONVEX_MANAGEMENT_API_URL" | "CONVEX_AUTH_URL", co
   return url;
 }
 
+/** Convex's Management API URL, validated as HTTPS or 127.0.0.1. */
+export const configuredManagementApiUrl = (): string => addressOf("CONVEX_MANAGEMENT_API_URL", CONVEX_MANAGEMENT_API_URL);
+
 const convex = convexSystem({
-  managementApiUrl: () => addressOf("CONVEX_MANAGEMENT_API_URL", CONVEX_MANAGEMENT_API_URL),
+  managementApiUrl: configuredManagementApiUrl,
   authUrl: () => addressOf("CONVEX_AUTH_URL", CONVEX_AUTH_URL),
 });
 

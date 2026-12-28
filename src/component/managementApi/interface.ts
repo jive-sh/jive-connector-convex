@@ -31,6 +31,23 @@ export interface ConvexCloudDeployment {
   readonly url: string;
 }
 
+export interface ConvexTeamDeployment extends ConvexCloudDeployment {
+  readonly projectId: number;
+  readonly deploymentType: string;
+  readonly reference: string;
+}
+
+export interface ConvexUsageMetricReading {
+  readonly metric: string;
+  readonly unit: string;
+  readonly currentMonth: number;
+}
+
+export interface ConvexDeploymentUsage {
+  readonly seedStatus: string;
+  readonly metrics: ReadonlyArray<ConvexUsageMetricReading>;
+}
+
 export interface MintedDeployKey {
   readonly deployKey: string;
   readonly expiresAt: number;
@@ -80,5 +97,11 @@ export interface IManagementApi {
   createTeamAccessToken(input: { readonly token: string; readonly team: number; readonly name: string }): Effect.fn.Return<string, ManagementRequestFailed>;
   /** Deletes the team access token `token`, using that token. One Convex no longer takes is already ended. */
   deleteTeamAccessToken(input: { readonly token: string; readonly team: number }): Effect.fn.Return<void, ManagementRequestFailed>;
+  /** Lists every project in `team` via cursor pagination. */
+  listTeamProjects(input: { readonly token: string; readonly team: number }): Effect.fn.Return<ReadonlyArray<ConvexProject>, ManagementRequestFailed>;
+  /** Lists every cloud deployment in `team` via cursor pagination. */
+  listTeamDeployments(input: { readonly token: string; readonly team: number }): Effect.fn.Return<ReadonlyArray<ConvexTeamDeployment>, ManagementRequestFailed>;
+  /** Reads current-month usage from one Convex deployment's `/api/v1/get_current_usage` endpoint. */
+  readDeploymentUsage(input: { readonly token: string; readonly deploymentUrl: string }): Effect.fn.Return<ConvexDeploymentUsage, ManagementRequestFailed>;
 }
 export class ManagementApi extends Context.Service<ManagementApi, IManagementApi>()("ManagementApi") {}

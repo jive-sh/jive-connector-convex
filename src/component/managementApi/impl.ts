@@ -1,7 +1,20 @@
 import { Clock, Effect, Layer, Option, Schema, flow, pipe } from "effect";
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 import { PERSONAL_ACCESS_TOKEN_PATHS } from "../../oauth-app";
-import { ManagementApi, ManagementRequestFailed, requestFailed, type ConvexCloudDeployment, type ConvexProject, type IManagementApi } from "./interface";
+import {
+  ManagementApi,
+  ManagementRequestFailed,
+  requestFailed,
+  type ConvexCloudDeployment,
+  type ConvexDeploymentUsage,
+  type ConvexProject,
+  type ConvexTeamDeployment,
+  type IManagementApi,
+} from "./interface";
+
+const MAX_LIST_PAGES = 50;
+const LIST_PAGE_LIMIT = 100;
+const USAGE_TIMEOUT = "15 seconds";
 
 export const CONVEX_MANAGEMENT_API_URL = "https://api.convex.dev/v1";
 
@@ -18,6 +31,31 @@ const DEPLOY_KEY_ACTIONS = [
 
 const Project = Schema.Struct({ id: Schema.Number, slug: Schema.String });
 const Deployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.Literal("cloud") });
+const TeamCloudDeployment = Schema.Struct({
+  name: Schema.String,
+  projectId: Schema.Number,
+  deploymentType: Schema.String,
+  reference: Schema.String,
+  deploymentUrl: Schema.String,
+  kind: Schema.Literal("cloud"),
+});
+const ListedTeamDeployment = Schema.Union([TeamCloudDeployment, Schema.Struct({ kind: Schema.Literal("local") })]);
+const Pagination = Schema.Struct({
+  hasMore: Schema.Boolean,
+  nextCursor: Schema.OptionFromOptionalNullOr(Schema.String),
+});
+const PaginatedProjects = Schema.Struct({
+  items: Schema.Array(Project),
+  pagination: Pagination,
+});
+const PaginatedTeamDeployments = Schema.Struct({
+  items: Schema.Array(ListedTeamDeployment),
+  pagination: Pagination,
+});
+const UsageAnswer = Schema.Struct({
+  seedStatus: Schema.String,
+  metrics: Schema.Record(Schema.String, Schema.Struct({ unit: Schema.String, usage: Schema.Struct({ current_month: Schema.Number }) })),
+});
 /** Convex lists a person's local deployments beside the cloud ones, with no address; nothing here is one. */
 const ListedDeployment = Schema.Union([Deployment, Schema.Struct({ kind: Schema.Literal("local") })]);
 const TeamTokenDetails = Schema.Struct({ type: Schema.Literal("teamToken"), teamId: Schema.Number });
@@ -197,6 +235,96 @@ class ManagementApiImpl implements IManagementApi {
     // 401: Convex no longer takes the token, so it is ended already; 404: Convex has no such token.
     const request = this.post(`/teams/${team}/delete_access_token`, { id: token });
     yield* this.send({ token, purpose: `delete an access token of team ${team}`, request, alsoDone: [401, 404] });
+  }
+
+  *listTeamProjects({ token, team }: { readonly token: string; readonly team: number }) {
+    const projects: Array<ConvexProject> = [];
+    let maybeCursor = Option.none<string>();
+    for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+      const query = {
+        limit: String(LIST_PAGE_LIMIT),
+        ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
+      };
+      const answer = yield* this.required({
+        token,
+        purpose: `list projects of team ${team}`,
+        request: pipe(this.get(`/teams/${team}/projects`), HttpClientRequest.setUrlParams(query)),
+        schema: PaginatedProjects,
+      });
+      projects.push(...answer.items);
+      maybeCursor = Option.filter(answer.pagination.nextCursor, (cursor) => cursor !== "" && answer.pagination.hasMore);
+      if (Option.isNone(maybeCursor)) break;
+    }
+    return projects;
+  }
+
+  *listTeamDeployments({ token, team }: { readonly token: string; readonly team: number }) {
+    const deployments: Array<ConvexTeamDeployment> = [];
+    let maybeCursor = Option.none<string>();
+    for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+      const query = {
+        limit: String(LIST_PAGE_LIMIT),
+        ...Option.match(maybeCursor, { onNone: () => ({}), onSome: (cursor) => ({ cursor }) }),
+      };
+      const answer = yield* this.required({
+        token,
+        purpose: `list deployments of team ${team}`,
+        request: pipe(this.get(`/teams/${team}/list_deployments`), HttpClientRequest.setUrlParams(query)),
+        schema: PaginatedTeamDeployments,
+      });
+      for (const item of answer.items) {
+        if (item.kind === "cloud") {
+          deployments.push({
+            name: item.name,
+            url: item.deploymentUrl,
+            projectId: item.projectId,
+            deploymentType: item.deploymentType,
+            reference: item.reference,
+          });
+        }
+      }
+      maybeCursor = Option.filter(answer.pagination.nextCursor, (cursor) => cursor !== "" && answer.pagination.hasMore);
+      if (Option.isNone(maybeCursor)) break;
+    }
+    return deployments;
+  }
+
+  *readDeploymentUsage({
+    token,
+    deploymentUrl,
+  }: {
+    readonly token: string;
+    readonly deploymentUrl: string;
+  }): Effect.fn.Return<ConvexDeploymentUsage, ManagementRequestFailed> {
+    const purpose = `read current usage for ${deploymentUrl}`;
+    const trimmed = deploymentUrl.replace(/\/+$/, "");
+    if (!/^https:\/\//.test(trimmed) && !/^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(trimmed)) {
+      return yield* Effect.fail(requestFailed({ purpose, detail: "deployment URL is neither HTTPS nor on this machine" }));
+    }
+    const response = yield* pipe(
+      this.client.execute(pipe(HttpClientRequest.get(`${trimmed}/api/v1/get_current_usage`), HttpClientRequest.setHeader("authorization", `Convex ${token}`))),
+      Effect.timeout(USAGE_TIMEOUT),
+      Effect.mapError(() => requestFailed({ purpose, detail: "it could not be reached" })),
+    );
+    if (response.status < 200 || response.status >= 300) {
+      return yield* Effect.fail(requestFailed({ purpose, detail: `it answered HTTP ${response.status}` }));
+    }
+    const parsed = yield* pipe(
+      response.json,
+      Effect.mapError(() => requestFailed({ purpose, detail: "its answer is not JSON" })),
+      Effect.flatMap(
+        flow(
+          Schema.decodeUnknownEffect(UsageAnswer),
+          Effect.mapError(() => requestFailed({ purpose, detail: "its answer is not in the shape Jive reads" })),
+        ),
+      ),
+    );
+    return {
+      seedStatus: parsed.seedStatus,
+      metrics: Object.entries(parsed.metrics)
+        .map(([metric, { unit, usage }]) => ({ metric, unit, currentMonth: usage.current_month }))
+        .sort((left, right) => left.metric.localeCompare(right.metric)),
+    };
   }
 }
 

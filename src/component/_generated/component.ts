@@ -464,4 +464,36 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    usage: {
+      teamUsage: FunctionReference<
+        "action",
+        "internal",
+        { connection: string; organization: string },
+        | {
+            deployments: Array<{
+              deployment: string;
+              deploymentUrl: string;
+              environment: string;
+              organization: string;
+              project: string;
+              usage:
+                | {
+                    metrics: Array<{
+                      currentMonth: number;
+                      metric: string;
+                      unit: string;
+                    }>;
+                    seedStatus: string;
+                    status: "measured";
+                  }
+                | { reason: string; status: "unavailable" };
+            }>;
+            sampledAt: number;
+            status: "measured";
+            team: number;
+          }
+        | { reason: string; status: "refused" },
+        Name
+      >;
+    };
   };

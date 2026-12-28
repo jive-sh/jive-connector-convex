@@ -30,6 +30,7 @@ const modules = {
   "/convex/connection.ts": () => import("../src/component/connection"),
   "/convex/deviceSignIn.ts": () => import("../src/component/deviceSignIn"),
   "/convex/servers.ts": () => import("../src/component/servers"),
+  "/convex/usage.ts": () => import("../src/component/usage"),
 };
 const ENVIRONMENT = ["CONNECTION_KEY", "CONVEX_MANAGEMENT_API_URL", "CONVEX_AUTH_URL", "CONVEX_CLOUD_URL"] as const;
 const before = ENVIRONMENT.map((name) => ({ name, maybeValue: Option.fromUndefinedOr(process.env[name]) }));
@@ -624,5 +625,87 @@ describe("the account's status", () => {
     cloud.maybeEveryCall = Option.some(answer);
     expect(await issue()).toMatchObject({ status: "refused" });
     expect(await status()).toEqual({ _tag: "Connected" });
+  });
+});
+
+describe("team deployment usage", () => {
+  test("reads current-month usage across all cloud deployments in the connected team and isolates per-deployment failures", async () => {
+    cloud.deployments = cloud.deployments.map((deployment) =>
+      deployment.kind === "cloud" ? { ...deployment, maybeDeploymentUrl: Option.some(`${api.url.origin}/deployment/${deployment.name}`) } : deployment,
+    );
+    cloud.usageByDeployment.set("d-acme", {
+      seedStatus: "complete",
+      metrics: {
+        databaseIoGb: { unit: "GB", usage: { current_month: 12.5 } },
+        functionCalls: { unit: "calls", usage: { current_month: 1_500_000 } },
+        dataEgressGb: { unit: "GB", usage: { current_month: 3.2 } },
+      },
+    });
+    cloud.usageByDeployment.set("d-jive-server", {
+      seedStatus: "complete",
+      metrics: {
+        databaseIoGb: { unit: "GB", usage: { current_month: 4.1 } },
+      },
+    });
+    cloud.failingUsageDeployments.add("d-other");
+
+    const answer = await run("usage:teamUsage", { connection: acme, organization: "org-acme" });
+    expect(answer).toMatchObject({
+      status: "measured",
+      team: TEAM,
+      sampledAt: expect.any(Number),
+      deployments: [
+        {
+          deployment: "d-jive-server",
+          project: "jive-server",
+          organization: "org-acme",
+          environment: "prod",
+          usage: {
+            status: "measured",
+            seedStatus: "complete",
+            metrics: [{ metric: "databaseIoGb", unit: "GB", currentMonth: 4.1 }],
+          },
+        },
+        {
+          deployment: "d-acme",
+          project: "acme",
+          organization: "acme",
+          environment: "prod",
+          usage: {
+            status: "measured",
+            seedStatus: "complete",
+            metrics: [
+              { metric: "databaseIoGb", unit: "GB", currentMonth: 12.5 },
+              { metric: "dataEgressGb", unit: "GB", currentMonth: 3.2 },
+              { metric: "functionCalls", unit: "calls", currentMonth: 1_500_000 },
+            ],
+          },
+        },
+        {
+          deployment: "d-other",
+          project: "other",
+          organization: "other",
+          environment: "prod",
+          usage: { status: "unavailable", reason: expect.stringContaining("HTTP 503") },
+        },
+      ],
+    });
+    expect(JSON.stringify(answer)).not.toContain(TOKEN);
+  });
+
+  test("refuses another organization's connection and marks SignInExpired on HTTP 401", async () => {
+    expect(await run("usage:teamUsage", { connection: acme, organization: "org-other" })).toEqual({
+      status: "refused",
+      reason: "that connection does not exist for this organization",
+    });
+
+    cloud.maybeEveryCall = Option.some(() => Response.json({ code: "Unauthorized" }, { status: 401 }));
+    expect(await run("usage:teamUsage", { connection: acme, organization: "org-acme" })).toEqual({
+      status: "refused",
+      reason: "Convex no longer accepts this sign-in; sign in again.",
+    });
+    const Accounts = Schema.Array(Schema.Struct({ status: Schema.Unknown }));
+    const accountStatus = first(Schema.decodeUnknownSync(Accounts)(await query("connection:forOrganization", { organization: "org-acme" }))).status;
+    expect(accountStatus).toEqual({ _tag: "SignInExpired" });
   });
 });

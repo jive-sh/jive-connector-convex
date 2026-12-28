@@ -20,6 +20,7 @@ import type * as oauthServer_interface from "../oauthServer/interface.js";
 import type * as servers from "../servers.js";
 import type * as signIn from "../signIn.js";
 import type * as system from "../system.js";
+import type * as usage from "../usage.js";
 
 import type {
   ApiFromModules,
@@ -41,6 +42,7 @@ const fullApi: ApiFromModules<{
   servers: typeof servers;
   signIn: typeof signIn;
   system: typeof system;
+  usage: typeof usage;
 }> = anyApi as any;
 
 /**
