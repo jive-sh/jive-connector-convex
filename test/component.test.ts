@@ -72,7 +72,7 @@ const allow = (connection: string, holder: string, grants: ReadonlyArray<Args>, 
 const organizationOf = (connection: string) => (connection === acme ? "org-acme" : connection === other ? "org-other" : "org-fresh");
 const issue = (changes: Args = {}) => run("connection:issue", { connection: acme, caller: DEPLOYER, grant: DEPLOY, job: JOB, ...changes });
 const connectionsOf = (organization: string) =>
-  t.run(async (ctx) => (await ctx.db.query("connections").collect()).filter((one) => one.organization === organization));
+  t.run(async (ctx) => (await ctx.db.query("connections").withIndex("by_creation_time").take(256)).filter((one) => one.organization === organization));
 
 /** Another origin that reaches the same fake, so a request sent there would show in what the fake saw. */
 const elsewhere = () => api.url.origin.replace("127.0.0.1", "localhost");
@@ -168,7 +168,7 @@ describe("a deploy job", () => {
 
 describe("the team token", () => {
   test("is sealed at rest, and in no function's answer", async () => {
-    const stored = await t.run(async (ctx) => await ctx.db.query("connections").collect());
+    const stored = await t.run(async (ctx) => await ctx.db.query("connections").withIndex("by_creation_time").take(256));
     expect(stored).toHaveLength(2);
     expect(JSON.stringify(stored)).not.toContain(TOKEN);
     expect(JSON.stringify(await query("connection:status", { connection: acme, organization: "org-acme" }))).not.toContain(TOKEN);
@@ -273,7 +273,7 @@ describe("the Convex CLI's device sign-in", () => {
     expect(formsTo("/oauth2/device_authorization")).toEqual([{ client_id: CLIENT_ID, scope: "openid" }]);
     const requestId = startedAs(begun);
     expect(JSON.stringify(begun)).not.toContain(DEVICE_CODE);
-    expect(JSON.stringify(await t.run(({ db }) => db.query("deviceSignIns").collect()))).not.toContain(DEVICE_CODE);
+    expect(JSON.stringify(await t.run(({ db }) => db.query("deviceSignIns").withIndex("by_creation_time").take(256)))).not.toContain(DEVICE_CODE);
 
     expect(await poll(requestId)).toMatchObject({ status: "pending" });
     expect(formsTo("/oauth2/token")).toEqual([]);
@@ -326,7 +326,10 @@ describe("the Convex CLI's device sign-in", () => {
     for (const secret of secrets()) {
       expect(
         JSON.stringify(
-          await t.run(async (ctx) => ({ connections: await ctx.db.query("connections").collect(), signIns: await ctx.db.query("deviceSignIns").collect() })),
+          await t.run(async (ctx) => ({
+            connections: await ctx.db.query("connections").withIndex("by_creation_time").take(256),
+            signIns: await ctx.db.query("deviceSignIns").withIndex("by_creation_time").take(256),
+          })),
         ),
       ).not.toContain(secret);
       expect(JSON.stringify(connected)).not.toContain(secret);
@@ -435,7 +438,7 @@ describe("the Convex CLI's device sign-in", () => {
   test("refuses a page that isn't on Convex's sign-in server", async () => {
     cloud.verificationUrl = "https://auth.example.test/activate";
     expect(await start()).toMatchObject({ status: "refused" });
-    expect(await t.run(({ db }) => db.query("deviceSignIns").collect())).toEqual([]);
+    expect(await t.run(({ db }) => db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 
   const discoveries: ReadonlyArray<{ readonly name: string; readonly discovery: () => Record<string, string> }> = [
@@ -484,7 +487,7 @@ describe("the Convex CLI's device sign-in", () => {
   ])("refuses a device sign-in with $name, and keeps none of it", async ({ grant }) => {
     answering(TO_DEVICE, () => Response.json(grant));
     expect(await start()).toMatchObject({ status: "refused" });
-    expect(await t.run(({ db }) => db.query("deviceSignIns").collect())).toEqual([]);
+    expect(await t.run(({ db }) => db.query("deviceSignIns").withIndex("by_creation_time").take(256))).toEqual([]);
   });
 
   test("refuses a device sign-in with another status than 200", async () => {
@@ -577,7 +580,7 @@ describe("the Convex CLI's device sign-in", () => {
 
 test("the server is the only offer and a legacy connection still serves it", async () => {
   await t.run(async (ctx) => {
-    const rows = await ctx.db.query("connections").collect();
+    const rows = await ctx.db.query("connections").withIndex("by_creation_time").take(256);
     for (const row of rows) await ctx.db.replace(row._id, Struct.omit(row, ["resources"]));
   });
   expect(await query("connection:offers", {})).toMatchObject([{ ...SERVER_RESOURCES[0], permissions: ["deploy", "administer"] }]);
