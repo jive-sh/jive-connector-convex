@@ -579,12 +579,14 @@ describe("the Convex CLI's device sign-in", () => {
   });
 });
 
-test("the server is the only offer and a legacy connection still serves it", async () => {
+test("the server is the only resource type and a legacy connection still serves it", async () => {
   await t.run(async (ctx) => {
     const rows = await ctx.db.query("connections").withIndex("by_creation_time").take(256);
     for (const row of rows) await ctx.db.replace(row._id, Struct.omit(row, ["resources"]));
   });
-  expect(await query("connection:offers", {})).toMatchObject([{ ...SERVER_RESOURCES[0], permissions: ["deploy", "administer"] }]);
+  expect(await query("connection:schema", {})).toMatchObject([
+    { provider: SERVER_RESOURCES[0].provider, resourceTypes: [{ name: SERVER_RESOURCES[0].resourceType, permissions: ["deploy", "administer"] }] },
+  ]);
   expect(await query("connection:forOrganization", { organization: "org-acme" })).toMatchObject([{ connection: acme, resources: SERVER_RESOURCES }]);
   expect(await query("connection:request", { requested: [] })).toMatchObject({ status: "refused" });
   expect(await query("connection:request", { requested: [...SERVER_RESOURCES] })).toMatchObject({
