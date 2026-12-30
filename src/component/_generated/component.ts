@@ -220,8 +220,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           id: string;
           inputs: Array<{
             input:
-              | { _tag: "FreeText" }
-              | { _tag: "Choice"; options: Array<string> };
+              { _tag: "FreeText" } | { _tag: "Choice"; options: Array<string> };
             name: string;
           }>;
           label: string;
