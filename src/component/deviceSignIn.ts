@@ -1,6 +1,6 @@
 import { Effect, Option, Result } from "effect";
 import { defineDeviceSignIn, DeviceVerification, type DeviceSignInAttempt } from "jive-abstract-connector";
-import { convexIdentity } from "../identity";
+import { CONVEX_ACCOUNT_OPTION_ID, convexIdentity } from "../identity";
 import { CONVEX_AUTH_URL } from "../oauth-app";
 import { api } from "./_generated/api";
 import { env } from "./_generated/server";
@@ -25,42 +25,47 @@ const connectingFailed = (reason: string): string => `connecting failed: ${reaso
 export const { start, poll, present, reserve, cancelStart, activate, claim, finishPoll } = defineDeviceSignIn({
   system: convexIdentity.system,
   name: convexIdentity.name,
-  // Convex's sign-in server: the factory refuses a page on any other origin.
-  verification: DeviceVerification.Page({ url: CONVEX_AUTH_URL }),
   maybeSealingKey: () => Option.fromUndefinedOr(env.CONNECTION_KEY),
-  begin: async ({ requested }) => {
-    const asked = connector.request(requested);
-    if (asked.status === "refused") return asked;
-    const started = await Effect.runPromise(Effect.result(startConvexDevice()));
-    return Result.isFailure(started) ? { status: "failed" } : { status: "granted", grant: started.success };
-  },
-  approve: async (ctx, { organization, deviceCode, requested }): Promise<DeviceSignInAttempt> => {
-    const answer = await ctx.runAction(api.connection.connect, {
-      organization,
-      reach: [organization],
-      requested,
-      blob: blobOfDeviceSignIn({ deviceCode, serverName: organization, serverUrl: env.CONVEX_CLOUD_URL, ownProject: JIVE_SERVER_PROJECT }),
-    });
-    if (answer.status === "connected") {
-      return {
-        status: "connected",
-        account: answer.account.name,
-        maybeConnectionId: Option.some(answer.connection),
-        maybePreviousNotEnded:
-          "previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? Option.some(answer.previousNotEnded) : Option.none(),
-      };
-    }
-    switch (answer.reason) {
-      case connectingFailed(REFUSALS.pending):
-        return { status: "retry", extraMs: 0 };
-      case connectingFailed(REFUSALS.slowDown):
-        return { status: "retry", extraMs: SLOW_DOWN_MS };
-      case connectingFailed(REFUSALS.denied):
-        return { status: "denied", reason: REFUSALS.denied };
-      case connectingFailed(REFUSALS.expired):
-        return { status: "expired" };
-      default:
-        return { status: "refused", reason: answer.reason };
-    }
+  methods: {
+    [CONVEX_ACCOUNT_OPTION_ID]: {
+      // Convex's sign-in server: the factory refuses a page on any other origin.
+      verification: DeviceVerification.Page({ url: CONVEX_AUTH_URL }),
+      begin: async ({ requested }) => {
+        const asked = connector.request(requested, Option.some(CONVEX_ACCOUNT_OPTION_ID));
+        if (asked.status === "refused") return asked;
+        const started = await Effect.runPromise(Effect.result(startConvexDevice()));
+        return Result.isFailure(started) ? { status: "failed" } : { status: "granted", grant: started.success };
+      },
+      approve: async (ctx, { organization, deviceCode, requested, method }): Promise<DeviceSignInAttempt> => {
+        const answer = await ctx.runAction(api.connection.connect, {
+          organization,
+          reach: [organization],
+          method,
+          requested,
+          blob: blobOfDeviceSignIn({ deviceCode, serverName: organization, serverUrl: env.CONVEX_CLOUD_URL, ownProject: JIVE_SERVER_PROJECT }),
+        });
+        if (answer.status === "connected") {
+          return {
+            status: "connected",
+            account: answer.account.name,
+            maybeConnectionId: Option.some(answer.connection),
+            maybePreviousNotEnded:
+              "previousNotEnded" in answer && typeof answer.previousNotEnded === "string" ? Option.some(answer.previousNotEnded) : Option.none(),
+          };
+        }
+        switch (answer.reason) {
+          case connectingFailed(REFUSALS.pending):
+            return { status: "retry", extraMs: 0 };
+          case connectingFailed(REFUSALS.slowDown):
+            return { status: "retry", extraMs: SLOW_DOWN_MS };
+          case connectingFailed(REFUSALS.denied):
+            return { status: "denied", reason: REFUSALS.denied };
+          case connectingFailed(REFUSALS.expired):
+            return { status: "expired" };
+          default:
+            return { status: "refused", reason: answer.reason };
+        }
+      },
+    },
   },
 });

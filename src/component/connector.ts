@@ -1,8 +1,9 @@
 import { Option } from "effect";
-import { defineConnector } from "jive-abstract-connector";
+import { connectionOptionsOf, defineConnector } from "jive-abstract-connector";
 import { backendHost } from "jive-resource-provider-backend-host";
+import { CONVEX_ACCOUNT_OPTION_ID, convexIdentity } from "../identity";
 import { CONVEX_AUTH_URL } from "../oauth-app";
-import type { ManagedCredential } from "./managedCredential";
+import type { ConvexCredential } from "./managedCredential";
 import { CONVEX_MANAGEMENT_API_URL } from "./managementApi/impl";
 import { convexSystem } from "./system";
 
@@ -25,8 +26,10 @@ const convex = convexSystem({
 export const startConvexDevice = convex.startDevice;
 
 /** The system's code is in system.ts; the functions are in connection.ts, deviceSignIn.ts and one file per resource type. */
-export const connector: ReturnType<typeof defineConnector<readonly [typeof backendHost], ManagedCredential>> = defineConnector({
+export const connector: ReturnType<typeof defineConnector<readonly [typeof backendHost], ConvexCredential>> = defineConnector({
   providers: [backendHost],
   system: convex,
+  connectionOptions: connectionOptionsOf(convexIdentity.signIn),
+  legacyMethod: () => Option.some(CONVEX_ACCOUNT_OPTION_ID),
   requireAccountActivation: () => false,
 });

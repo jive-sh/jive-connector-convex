@@ -30,11 +30,42 @@ describe("credentialFor", () => {
   });
 });
 
-test("Convex signs in by a device code, then is done", () => {
+test("deployment keys cover only one server and remain valid after disconnect", () => {
+  const { request, warning } = credentialFor({ requested: [server], method: "deployment-key" });
+  expect(request).toEqual({ tokenScope: "deployment" });
+  expect(warning).toContain("one Convex deployment");
+  expect(warning).toContain("same key");
+  expect(warning).toContain("Revoke or rotate");
+  expect(() => credentialFor({ requested: [server], method: "unknown" })).toThrow();
+});
+
+test("Convex offers an account or the key of one deployment", () => {
   expect(convexIdentity).toEqual({
     system: "convex",
     name: "Convex",
-    signIn: { _tag: "Offered", declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } },
+    signIn: {
+      _tag: "Options",
+      options: [
+        {
+          id: "convex-account",
+          label: "Convex account",
+          description: "Sign in with your Convex account via device authorization (OAuth)",
+          declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
+        },
+        {
+          id: "deployment-key",
+          label: "Deployment key",
+          description: "Connect directly to one Convex deployment using its deploy key or admin key",
+          declaration: {
+            inputs: [
+              { name: "server-url", input: { _tag: "FreeText" } },
+              { name: "deploy-key", input: { _tag: "FreeText" } },
+            ],
+            steps: [{ kind: "done" }],
+          },
+        },
+      ],
+    },
     reach: "account",
     passkeySites: [],
   });

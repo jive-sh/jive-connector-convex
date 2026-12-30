@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { Array as Arr, Effect, Option, Result, Schema, pipe } from "effect";
 import type { SystemCtx } from "jive-abstract-connector";
 import { SERVER_RESOURCES } from "../src/component/credential";
-import { blobOfCredential, type ManagedCredential } from "../src/component/managedCredential";
+import { blobOfCredential, type ConvexCredential, type DeploymentKeyCredential, type ManagedCredential } from "../src/component/managedCredential";
 import { DEPLOY_KEY_LIFETIME_MS } from "../src/component/managementApi/impl";
 import { REFUSALS, blobOfDeviceSignIn, deploymentNameOf, type DeviceSignIn } from "../src/component/signIn";
 import { convexSystem } from "../src/component/system";
@@ -29,7 +29,7 @@ const notCalled = async () => {
   throw new Error("this connector's code calls no function of its component");
 };
 const ctx: SystemCtx = { runQuery: notCalled, runMutation: notCalled, runAction: notCalled };
-const call = (token = credential) => ({
+const call = (token: ConvexCredential = credential) => ({
   connection: "conn-1",
   token,
   ctx,
@@ -51,7 +51,7 @@ const NO_ID_TOKEN = Schema.encodeSync(Schema.Struct({ idToken: Schema.OptionFrom
 interface IssueInput {
   readonly grant: typeof deployGrant;
   readonly step: "context" | "build" | "deploy";
-  readonly credential: ManagedCredential;
+  readonly credential: ConvexCredential;
   readonly maybePinned: Option.Option<ReadonlyArray<string>>;
 }
 const DEPLOY: IssueInput = { grant: deployGrant, step: "deploy", credential, maybePinned: Option.none() };
@@ -64,6 +64,151 @@ const issue = ({ grant, step, credential: token, maybePinned } = DEPLOY) =>
       job: { repository: { id: "r1", owner: "acme", name: "acme-organization" }, environment: "latest", step, ...NO_ID_TOKEN },
     }),
   );
+
+describe("deployment-key credentials", () => {
+  const deployKey = "d-acme|test-admin-key";
+  const deployment = (): DeploymentKeyCredential => ({
+    kind: "deployment-key",
+    deployKey,
+    serverName: "acme",
+    deploymentName: "d-acme",
+    serverUrl: api.url.origin,
+    hosting: "selfHosted",
+  });
+  const exchange = (blob: string) =>
+    run(
+      system().exchange({
+        requested: SERVER_RESOURCES,
+        organization: "acme",
+        maybeMethod: Option.some("deployment-key"),
+        blob,
+      }),
+    );
+  const answerWith = (answer: () => Response) => {
+    cloud.maybeOverride = Option.some({ path: "/api/v1/list_environment_variables", answer });
+  };
+
+  test("checks the handed-off key at the deployment and seals only the credential", async () => {
+    answerWith(() => Response.json({ environmentVariables: { DATA: LEAK } }));
+    const token = deployment();
+    const blob = JSON.stringify(token);
+    const answer = await exchange(blob);
+    expect(answer).toEqual({
+      credential: { blob, maybeExpiresAt: Option.none(), refreshable: false },
+      account: { id: "d-acme", name: "acme" },
+      covers: SERVER_RESOURCES,
+    });
+    expect(JSON.stringify(answer)).not.toContain(LEAK);
+    expect(cloud.seen).toEqual([
+      { method: "GET", path: "/api/v1/list_environment_variables", body: "", maybeAuthorization: Option.some(`Convex ${deployKey}`) },
+    ]);
+    expect(system().tokenOf(blob)).toEqual(token);
+    expect(system().secretsOf(token)).toEqual([deployKey]);
+    expect(await run(system().refresh({ blob }))).toMatchObject({
+      failed: { message: "a Convex deployment key doesn't expire, so there is nothing to refresh" },
+    });
+    await Effect.runPromise(system().end({ token }));
+    expect(cloud.seen).toHaveLength(1);
+  });
+
+  test.each([401, 403, 500, 302, 200])("refuses an invalid HTTP %i response without disclosing secrets or following redirects", async (status) => {
+    answerWith(() => Response.json({ error: deployKey }, { status, headers: { location: api.url.origin + "/redirected" } }));
+    const answer = await exchange(JSON.stringify(deployment()));
+    expect(answer).toMatchObject({
+      failed: { _tag: "SystemFailure", maybeCode: Option.some(status === 401 || status === 403 ? "deploymentKeyRefused" : "deploymentUnavailable") },
+    });
+    expect(JSON.stringify(answer)).not.toContain(deployKey);
+    expect(cloud.seen).toHaveLength(1);
+  });
+
+  test.each([
+    "http://example.org",
+    "http://localhost:3000",
+    "http://127.0.0.1",
+    "http://127.0.0.1:3000@evil.example",
+    "http://127.1:3000",
+    "https://user@example.org",
+    "https://example.org/path",
+    "https://example.org?query",
+    "invalid",
+  ])("rejects %s before making a request", async (serverUrl) => {
+    for (const input of [
+      { ...deployment(), serverUrl },
+      { "server-url": serverUrl, "deploy-key": deployKey },
+    ]) {
+      const blob = JSON.stringify(input);
+      const answer = await exchange(blob);
+      expect(answer).toMatchObject({ failed: { maybeCode: Option.some("invalidDeployment") } });
+      expect(JSON.stringify(answer)).not.toContain(deployKey);
+      expect(() => system().tokenOf(blob)).toThrow("not a credential this connector stored");
+    }
+    expect(cloud.seen).toEqual([]);
+  });
+
+  test.each(["http://127.0.0.1:80", "https://server.example.org:443/"])("accepts an explicit default port on %s", (serverUrl) => {
+    const credential = { ...deployment(), serverUrl };
+    expect(system().tokenOf(JSON.stringify(credential))).toEqual(credential);
+  });
+
+  test("an unreachable deployment fails without disclosing the key", async () => {
+    const answer = await exchange(JSON.stringify({ ...deployment(), serverUrl: "http://127.0.0.1:1" }));
+    expect(answer).toMatchObject({ failed: { maybeCode: Option.some("deploymentUnavailable") } });
+    expect(JSON.stringify(answer)).not.toContain(deployKey);
+  });
+
+  test("refuses team credentials under the deployment-key method, including a team token entered as an admin key", async () => {
+    for (const blob of [blobOfCredential(credential), JSON.stringify({ "server-url": api.url.origin, "deploy-key": TOKEN })]) {
+      expect(await exchange(blob)).toMatchObject({ failed: { maybeCode: Option.some("invalidDeployment") } });
+    }
+    expect(
+      await run(
+        system().exchange({
+          organization: "acme",
+          maybeMethod: Option.some("convex-account"),
+          requested: SERVER_RESOURCES,
+          blob: JSON.stringify(deployment()),
+        }),
+      ),
+    ).toMatchObject({ failed: { maybeCode: Option.some("wrongMethod") } });
+    expect(cloud.seen).toEqual([]);
+  });
+
+  test("binds a managed handoff to the same cloud deployment in the key and URL", () => {
+    const managed: DeploymentKeyCredential = {
+      ...deployment(),
+      hosting: "managed",
+      serverUrl: "https://d-acme.eu-west-1.convex.cloud",
+      deployKey: "prod:d-acme|example",
+    };
+    expect(system().tokenOf(JSON.stringify(managed))).toEqual(managed);
+    for (const change of [
+      { deploymentName: "another" },
+      { deployKey: "prod:another|example" },
+      { deployKey: "project:team:project|example" },
+      { deployKey: TOKEN },
+    ]) {
+      expect(() => system().tokenOf(JSON.stringify({ ...managed, ...change }))).toThrow("not a credential this connector stored");
+    }
+  });
+
+  test("issues only the scoped key to a matching deploy step and grant", async () => {
+    const scoped = { ...DEPLOY, credential: deployment() };
+    const expected = {
+      status: "issued",
+      variables: { CONVEX_DEPLOY_KEY: deployKey },
+      allowScopedSecrets: ["CONVEX_DEPLOY_KEY"],
+      maybeExpiresAt: Option.none(),
+    };
+    expect(await issue(scoped)).toEqual(expected);
+    expect(await issue({ ...scoped, maybePinned: Option.some(["old", "d-acme"]) })).toEqual(expected);
+    for (const change of [{ resourceType: "project" }, { instance: "other" }, { permission: "administer" }]) {
+      expect(await issue({ ...scoped, grant: { ...deployGrant, ...change } })).toMatchObject({ status: "refused" });
+    }
+    expect(await issue({ ...scoped, step: "build" })).toMatchObject({ status: "refused" });
+    for (const pins of [[], ["other"]]) expect(await issue({ ...scoped, maybePinned: Option.some(pins) })).toMatchObject({ status: "refused" });
+    expect(cloud.seen).toEqual([]);
+  });
+});
 
 describe("a deploy job's key", () => {
   test("is for the organization's own production deployment, ends an hour later, and may only deploy and run internal functions", async () => {
@@ -263,7 +408,9 @@ describe("a failure", () => {
   test("to read a credential this connector didn't store never repeats it", async () => {
     const blob = JSON.stringify({ teamToken: "leaked-blob-secret" });
     expect(() => system().tokenOf(blob)).toThrow(/^not a credential this connector stored$/);
-    const answer = JSON.stringify(await run(system().exchange({ requested: SERVER_RESOURCES, blob })));
+    const answer = JSON.stringify(
+      await run(system().exchange({ organization: "acme", maybeMethod: Option.some("convex-account"), requested: SERVER_RESOURCES, blob })),
+    );
     expect(answer).toContain("SystemFailure");
     expect(answer).not.toContain("leaked-blob-secret");
   });
@@ -305,7 +452,7 @@ describe("the text a connection seals", () => {
 describe("connecting", () => {
   test("takes a token of the recorded team, and keeps the blob as given", async () => {
     const blob = blobOfCredential(credential);
-    expect(await run(system().exchange({ requested: SERVER_RESOURCES, blob }))).toEqual({
+    expect(await run(system().exchange({ organization: "acme", maybeMethod: Option.some("convex-account"), requested: SERVER_RESOURCES, blob }))).toEqual({
       credential: { blob, maybeExpiresAt: Option.none(), refreshable: false },
       account: { id: "4242", name: "Convex team 4242" },
       covers: SERVER_RESOURCES,
@@ -313,7 +460,16 @@ describe("connecting", () => {
   });
   test("refuses a token of another team, and one Convex refuses", async () => {
     for (const changes of [{ team: TEAM + 1 }, { teamToken: "stale-secret-token" }]) {
-      expect(await run(system().exchange({ requested: SERVER_RESOURCES, blob: blobOfCredential({ ...credential, ...changes }) }))).toEqual({
+      expect(
+        await run(
+          system().exchange({
+            organization: "acme",
+            maybeMethod: Option.some("convex-account"),
+            requested: SERVER_RESOURCES,
+            blob: blobOfCredential({ ...credential, ...changes }),
+          }),
+        ),
+      ).toEqual({
         failed: { _tag: "SystemFailure", message: expect.any(String), maybeCode: Option.none() },
       });
     }
@@ -322,7 +478,10 @@ describe("connecting", () => {
 
 describe("connecting by the Convex CLI's device sign-in", () => {
   const APPROVED: DeviceSignIn = { deviceCode: DEVICE_CODE, serverName: "acme", serverUrl: "https://d-acme.convex.cloud", ownProject: "jive-server" };
-  const exchange = (brought = APPROVED) => run(system().exchange({ requested: SERVER_RESOURCES, blob: blobOfDeviceSignIn(brought) }));
+  const exchange = (brought = APPROVED) =>
+    run(
+      system().exchange({ organization: "acme", maybeMethod: Option.some("convex-account"), requested: SERVER_RESOURCES, blob: blobOfDeviceSignIn(brought) }),
+    );
   const Exchanged = Schema.Struct({ credential: Schema.Struct({ blob: Schema.String }) });
   const refusedFor = (code: keyof typeof REFUSALS) => ({ failed: { _tag: "SystemFailure", message: REFUSALS[code], maybeCode: Option.some(code) } });
 

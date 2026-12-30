@@ -101,6 +101,8 @@ export interface IManagementApi {
   listTeamProjects(input: { readonly token: string; readonly team: number }): Effect.fn.Return<ReadonlyArray<ConvexProject>, ManagementRequestFailed>;
   /** Lists every cloud deployment in `team` via cursor pagination. */
   listTeamDeployments(input: { readonly token: string; readonly team: number }): Effect.fn.Return<ReadonlyArray<ConvexTeamDeployment>, ManagementRequestFailed>;
+  /** Verify access without returning any environment values to the caller. */
+  verifyDeploymentKey(input: { readonly deployKey: string; readonly serverUrl: string }): Effect.fn.Return<boolean, ManagementRequestFailed>;
   /** Reads current-month usage from one Convex deployment's `/api/v1/get_current_usage` endpoint. */
   readDeploymentUsage(input: { readonly token: string; readonly deploymentUrl: string }): Effect.fn.Return<ConvexDeploymentUsage, ManagementRequestFailed>;
 }

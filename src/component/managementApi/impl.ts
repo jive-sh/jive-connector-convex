@@ -14,7 +14,7 @@ import {
 
 const MAX_LIST_PAGES = 50;
 const LIST_PAGE_LIMIT = 100;
-const USAGE_TIMEOUT = "15 seconds";
+const DEPLOYMENT_TIMEOUT = "15 seconds";
 
 export const CONVEX_MANAGEMENT_API_URL = "https://api.convex.dev/v1";
 
@@ -52,6 +52,7 @@ const PaginatedTeamDeployments = Schema.Struct({
   items: Schema.Array(ListedTeamDeployment),
   pagination: Pagination,
 });
+const EnvironmentAnswer = Schema.Struct({ environmentVariables: Schema.Record(Schema.String, Schema.String) });
 const UsageAnswer = Schema.Struct({
   seedStatus: Schema.String,
   metrics: Schema.Record(Schema.String, Schema.Struct({ unit: Schema.String, usage: Schema.Struct({ current_month: Schema.Number }) })),
@@ -289,6 +290,28 @@ class ManagementApiImpl implements IManagementApi {
     return deployments;
   }
 
+  private *deploymentRequest({ url, token, purpose }: { readonly url: string; readonly token: string; readonly purpose: string }) {
+    return yield* pipe(
+      this.client.execute(pipe(HttpClientRequest.get(url), HttpClientRequest.setHeader("authorization", `Convex ${token}`))),
+      Effect.timeout(DEPLOYMENT_TIMEOUT),
+      Effect.mapError(() => requestFailed({ purpose, detail: "it could not be reached" })),
+    );
+  }
+
+  *verifyDeploymentKey({ deployKey, serverUrl }: { readonly deployKey: string; readonly serverUrl: string }) {
+    const purpose = "verify the deployment key";
+    const response = yield* this.deploymentRequest({ url: new URL("/api/v1/list_environment_variables", serverUrl).href, token: deployKey, purpose });
+    if (response.status === 401 || response.status === 403) return false;
+    if (response.status !== 200) return yield* Effect.fail(refusedWith({ purpose, status: response.status }));
+    yield* pipe(
+      response.json,
+      Effect.flatMap(Schema.decodeUnknownEffect(EnvironmentAnswer)),
+      Effect.asVoid,
+      Effect.mapError(() => requestFailed({ purpose, detail: "unexpected deployment response" })),
+    );
+    return true;
+  }
+
   *readDeploymentUsage({
     token,
     deploymentUrl,
@@ -301,11 +324,7 @@ class ManagementApiImpl implements IManagementApi {
     if (!/^https:\/\//.test(trimmed) && !/^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(trimmed)) {
       return yield* Effect.fail(requestFailed({ purpose, detail: "deployment URL is neither HTTPS nor on this machine" }));
     }
-    const response = yield* pipe(
-      this.client.execute(pipe(HttpClientRequest.get(`${trimmed}/api/v1/get_current_usage`), HttpClientRequest.setHeader("authorization", `Convex ${token}`))),
-      Effect.timeout(USAGE_TIMEOUT),
-      Effect.mapError(() => requestFailed({ purpose, detail: "it could not be reached" })),
-    );
+    const response = yield* this.deploymentRequest({ url: `${trimmed}/api/v1/get_current_usage`, token, purpose });
     if (response.status < 200 || response.status >= 300) {
       return yield* Effect.fail(requestFailed({ purpose, detail: `it answered HTTP ${response.status}` }));
     }

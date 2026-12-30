@@ -1,6 +1,6 @@
 # jive-connector-convex
 
-A Jive connector for Convex. An organization's owner signs in to Convex once, by the device sign-in Convex's own command line uses, and Jive can then hand each of the organization's deploy jobs a short-lived deploy key for the organization's server. The sign-in leaves Jive one team access token. That token never leaves the component: it is sealed under the installing server's `CONNECTION_KEY`, and every use checks the caller's organization and grant first.
+Connect a Jive organization to its own Convex server with a deployment key, or sign in with a Convex account to manage projects in a team. The component seals the credential under the installing server's `CONNECTION_KEY` and checks the caller's organization and grants before issuing a deploy key.
 
 It implements `backendHost` from `jive-resource-provider-backend-host`. This provider provides `server` with the permissions `deploy` and `administer`. Organization servers built on `jive-abstract-organization` install it under the mount name `backendHostConvex`.
 
@@ -8,10 +8,10 @@ A Jive workflow declares a named `server` and the permissions it needs. Its orga
 
 ## What it does
 
-- **Deploy.** A deploy job with the `deploy` grant gets a key for its organization's recorded production deployment, in `CONVEX_DEPLOY_KEY`. The key expires after one hour and may only push code and run functions, internal ones included. A pinned grant must match that deployment's Convex name. The key is refused when the target is missing or has changed, when it is Jive's own server's project, and for any job other than a deploy job.
+- **Deploy with a Convex account.** A deploy job with the `deploy` grant gets a key for its organization's recorded production deployment, in `CONVEX_DEPLOY_KEY`. The key expires after one hour and may only push code and run functions, internal ones included. A pinned grant must match that deployment's Convex name. The key is refused when the target is missing or has changed, when it is Jive's own server's project, and for any job other than a deploy job.
 - **Administer.** Creating the organization's managed server (a Convex project named after the organization, with a production deployment in `aws-us-east-1`) needs an `administer` grant. A project of that name already in the team is refused, never adopted. A connection made by the device sign-in already records its server, so creating one there is refused. Removing a server is left to a person in the Convex dashboard, since it deletes everything the server holds.
-- **Self-hosted servers** aren't created and get no key here: their admin key is the person's own.
-- **Team deployment usage (`usage:teamUsage`).** Reads current-month Convex usage (`GET <deploymentUrl>/api/v1/get_current_usage`) across every cloud deployment in the connected Convex team (`GET /v1/teams/{team}/projects` and `GET /v1/teams/{team}/list_deployments`) while keeping the Convex team access token sealed inside the component. Returns `deployment`, `project`, `organization`, `environment`, and either measured metrics or per-deployment `unavailable` status so one unreachable deployment never blocks the rest.
+- **Deploy with a deployment key.** A deploy job with the `deploy` grant for the connected server receives the stored key in `CONVEX_DEPLOY_KEY`, with all its permissions and no expiry set by Jive. A pinned grant must include the deployment name. This connection cannot create projects.
+- **Deployment usage (`usage:teamUsage`).** With a deployment key, the component queries only the connected server and omits the team ID. With a team token, it reads current-month Convex usage (`GET <deploymentUrl>/api/v1/get_current_usage`) across every cloud deployment in the connected Convex team (`GET /v1/teams/{team}/projects` and `GET /v1/teams/{team}/list_deployments`) while keeping the Convex team access token sealed inside the component. Returns `deployment`, `project`, `organization`, `environment`, and either measured metrics or per-deployment `unavailable` status so one unreachable deployment never blocks the rest.
 
 ## Install
 
@@ -34,9 +34,33 @@ export default app;
 | `CONVEX_MANAGEMENT_API_URL` | Unset, Convex's Management API (`https://api.convex.dev/v1`). Tests point it at a fake on `127.0.0.1`; any other address must be HTTPS. |
 | `CONVEX_AUTH_URL` | Unset, Convex's sign-in server (`https://auth.convex.dev`). Tests point it at a fake on `127.0.0.1`; any other address must be HTTPS. |
 
-The package root exports `convexIdentity` (the system and its sign-in steps: `device-code`, then `done`) and `credentialFor`. An organization server lists it in `installed.ts` as `{ mount: "backendHostConvex", identity: convexIdentity, requestedResources: true }`.
+The package root exports `convexIdentity`, `CONVEX_ACCOUNT_OPTION_ID`, `CONVEX_DEPLOYMENT_KEY_OPTION_ID`, `credentialFor` and the `DeploymentKeyCredential` type. An organization server lists it in `installed.ts` as `{ mount: "backendHostConvex", identity: convexIdentity, requestedResources: true }`.
 
 ## Connect Convex
+
+Use `connection.options({})` to list the methods. Pass the selected `method` and `requested: [{ provider: "backend-host", resourceType: "server" }]` to `connection.request` for the warning and to the matching sign-in below. Existing connections without a stored method appear as `convex-account`.
+
+### Deployment key
+
+Choose `deployment-key` for one managed or self-hosted deployment. The installing app calls `connection.connect` directly with these arguments. It obtains the key from the owner or a trusted provisioning service and keeps it out of logs.
+
+```ts
+{
+  organization,
+  reach: [organization],
+  method: "deployment-key",
+  requested: [{ provider: "backend-host", resourceType: "server" }],
+  blob: JSON.stringify({ "server-url": serverUrl, "deploy-key": deployKey }),
+}
+```
+
+The server URL must be an HTTPS origin or `http://127.0.0.1:<port>`. The connector checks the key with [Convex's list environment variables endpoint](https://docs.convex.dev/deployment-api/list-environment-variables) and discards the values. A key without permission to list environment variables fails this check. No device code or poll is needed.
+
+The server name defaults to the organization. For a Convex Cloud URL, the deployment name is the first hostname label. For a custom origin, a cloud deploy key identifies the deployment. With a self-hosted admin key, the default is the host including any port. An installer that already knows the server and deployment names can instead pass `blob: JSON.stringify({ kind: "deployment-key", deployKey, serverName, deploymentName, serverUrl, hosting })`, where `hosting` is `"managed"` or `"selfHosted"`. Set `reach` to `[serverName]` and use `servers.get` with that name.
+
+Disconnecting removes the connection without revoking the external key. Revoke or rotate the key in Convex to stop jobs that already received a copy from reusing it.
+
+### Convex account
 
 The sign-in is the Convex CLI's own: [RFC 8628's device grant](https://datatracker.ietf.org/doc/html/rfc8628) against Convex's sign-in server, as the CLI's public client, which has no secret ([convex 1.51.2's `login.ts`](https://github.com/convex/convex-backend/blob/7501facb1c501f7a200cea0d8d706b35a688e1e5/npm-packages/convex/src/cli/lib/login.ts#L363-L401)). Nobody registers or installs an OAuth app.
 
@@ -83,7 +107,7 @@ A sign-in the owner declines on Convex's page says "the sign-in was declined on 
 
 ### Call the component directly
 
-An installing app calls `connection.schema` for the resource types and labels and `connection.request({ requested, replacing })` for the warning. Start the sign-in with `deviceSignIn.start({ owner, organization, requested })` and show the returned page and code. Then call `deviceSignIn.poll({ owner, requestId, organization, uses })` at the returned interval, with `uses` naming the organization. The connection reaches the organization's one server whatever reach `uses` gives. A successful poll returns the connection ID.
+For a Convex account, start the sign-in with `deviceSignIn.start({ owner, organization, requested, method: "convex-account" })` and show the returned page and code. Then call `deviceSignIn.poll({ owner, requestId, organization, uses })` at the returned interval, with `uses` naming the organization. The connection reaches the organization's one server whatever reach `uses` gives. A successful poll returns the connection ID.
 
 ## Moving to 0.2.0
 

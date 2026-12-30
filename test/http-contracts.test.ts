@@ -145,6 +145,7 @@ beforeEach(async () => {
   t = convexTest(schema, modules);
   acme = connectedAs(
     await run("connection:connect", {
+      method: "convex-account",
       requested: [...SERVER_RESOURCES],
       organization: "org-acme",
       reach: ["acme"],
@@ -282,7 +283,7 @@ describe("deviceSignIn:present, org isolation, and slow_down flow", () => {
         requestId: Schema.String,
         userCode: Schema.String,
       }),
-    )(await run("deviceSignIn:start", { organization: "org-acme", owner: "user-1", requested: [...SERVER_RESOURCES] }));
+    )(await run("deviceSignIn:start", { method: "convex-account", organization: "org-acme", owner: "user-1", requested: [...SERVER_RESOURCES] }));
     expect(started.userCode).toBe(USER_CODE);
 
     // Present returns the active sign-in for org-acme and null for org-other.
