@@ -130,8 +130,8 @@ describe("a deployment-key connection", () => {
 
   test("publishes the direct option, stores the chosen method and serves just this organization's deployment", async () => {
     expect(await query("connection:options", {})).toMatchObject([
-      { id: "convex-account", steps: [{ kind: "device-code" }, { kind: "done" }] },
-      { id: "deployment-key", inputs: [{ name: "server-url" }, { name: "deploy-key" }], steps: [{ kind: "done" }] },
+      { id: "convex-account", canonicalType: "team", signInHost: "dashboard.convex.dev", steps: [{ kind: "device-code" }, { kind: "done" }] },
+      { id: "deployment-key", canonicalType: "deployment-key", inputs: [{ name: "server-url" }, { name: "deploy-key" }], steps: [{ kind: "done" }] },
     ]);
     expect(await query("connection:request", { method: "deployment-key", requested: [...SERVER_RESOURCES] })).toMatchObject({
       status: "ready",
@@ -775,7 +775,45 @@ test("the server is the only resource type and a legacy connection still serves 
 
 test("connection.schema exposes the backend-host provider and server resource type", async () => {
   expect(await query("connection:schema", {})).toEqual([
-    expect.objectContaining({ provider: "backend-host", resourceTypes: [expect.objectContaining({ name: "server", module: "servers" })] }),
+    expect.objectContaining({
+      provider: "backend-host",
+      resourceTypes: [
+        expect.objectContaining({
+          name: "server",
+          module: "servers",
+          permissionCapabilities: {
+            deploy: ["Read server details", "Obtain short-lived deploy credentials for a server"],
+            administer: ["Create managed or self-hosted servers", "List servers on the host", "Update and remove servers"],
+          },
+        }),
+      ],
+    }),
+  ]);
+});
+
+test("connection.setupSteps returns an empty list and connection.options exposes canonicalType and signInHost", async () => {
+  expect(await query("connection:setupSteps", {})).toEqual([]);
+  expect(await query("connection:options", {})).toEqual([
+    {
+      id: "convex-account",
+      label: "Convex account",
+      description: "Sign in with your Convex account via device authorization (OAuth)",
+      canonicalType: "team",
+      signInHost: "dashboard.convex.dev",
+      inputs: [],
+      steps: [{ kind: "device-code" }, { kind: "done" }],
+    },
+    {
+      id: "deployment-key",
+      label: "Deployment key",
+      description: "Connect directly to one Convex deployment using its deploy key or admin key",
+      canonicalType: "deployment-key",
+      inputs: [
+        { name: "server-url", input: { _tag: "FreeText" } },
+        { name: "deploy-key", input: { _tag: "FreeText" } },
+      ],
+      steps: [{ kind: "done" }],
+    },
   ]);
 });
 

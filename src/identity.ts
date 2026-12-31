@@ -12,12 +12,14 @@ export const convexIdentity = {
         id: CONVEX_ACCOUNT_OPTION_ID,
         label: "Convex account",
         description: "Sign in with your Convex account via device authorization (OAuth)",
-        declaration: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
+        canonicalType: "team",
+        declaration: { signInHost: "dashboard.convex.dev", inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] },
       },
       {
         id: CONVEX_DEPLOYMENT_KEY_OPTION_ID,
         label: "Deployment key",
         description: "Connect directly to one Convex deployment using its deploy key or admin key",
+        canonicalType: "deployment-key",
         declaration: {
           inputs: [
             { name: "server-url", input: { _tag: "FreeText" } },
