@@ -41,7 +41,6 @@ const wire = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema
 /** The first item, or a failure that says there is none. */
 const first = <A>(list: ReadonlyArray<A>): A => Option.getOrThrow(Arr.head(list));
 
-const DEPLOYER = { holder: "repository:r1", organization: "org-acme" };
 const JOB = { repository: { id: "r1", owner: "acme", name: "acme-organization" }, environment: "latest", step: "deploy", ...wire('{"idToken":null}') };
 const DEPLOY = { resourceType: "server", instance: "acme", permission: "deploy" };
 /** A credential the installing app writes from its own records: its own team token, which it never asks to be ended. */
@@ -54,25 +53,22 @@ let acme: string;
 let other: string;
 
 const run = (name: string, args: Args) => t.action(makeFunctionReference<"action", Args, unknown>(name), args);
+const mutate = (name: string, args: Args) => t.mutation(makeFunctionReference<"mutation", Args, unknown>(name), args);
 const query = (name: string, args: Args) => t.query(makeFunctionReference<"query", Args, unknown>(name), args);
 /** The id of the connection a sign-in answered with; throws for a refusal, naming it. */
 const connectedAs = (answer: unknown): string =>
   Schema.decodeUnknownSync(Schema.Struct({ status: Schema.Literal("connected"), connection: Schema.String }))(answer).connection;
-const connect = async (name: string) =>
+const connect = async (name: string, reach: ReadonlyArray<string> = [name]) =>
   connectedAs(
     await run("connection:connect", {
       method: "convex-account",
       requested: [...SERVER_RESOURCES],
       organization: `org-${name}`,
-      reach: [name],
+      reach: [...reach],
       blob: blobFor(name, Option.some(`https://d-${name}.convex.cloud`)),
     }),
   );
-/** What the server grants, on the connection it knows is this organization's. */
-const allow = (connection: string, holder: string, grants: ReadonlyArray<Args>, organization = organizationOf(connection)) =>
-  t.mutation(makeFunctionReference<"mutation", Args, unknown>("connection:allow"), { connection, organization, holder, grants: [...grants] });
-const organizationOf = (connection: string) => (connection === acme ? "org-acme" : connection === other ? "org-other" : "org-fresh");
-const issue = (changes: Args = {}) => run("connection:issue", { connection: acme, caller: DEPLOYER, grant: DEPLOY, job: JOB, ...changes });
+const issue = (changes: Args = {}) => run("connection:issue", { connection: acme, organization: "org-acme", grant: DEPLOY, job: JOB, ...changes });
 const connectionsOf = (organization: string) =>
   t.run(async (ctx) => (await ctx.db.query("connections").withIndex("by_creation_time").take(256)).filter((one) => one.organization === organization));
 
@@ -120,7 +116,6 @@ const captureLogs = async (runCalls: () => Promise<void>) => {
 describe("a deployment-key connection", () => {
   const deployKey = "d-acme|test-admin-key";
   const organization = "acme";
-  const caller = { ...DEPLOYER, organization };
   const inputs = () => ({ "server-url": api.url.origin, "deploy-key": deployKey });
   const connectKey = (blob = JSON.stringify(inputs()), reach = [organization]) =>
     run("connection:connect", { organization, reach, method: "deployment-key", requested: [...SERVER_RESOURCES], blob });
@@ -142,31 +137,32 @@ describe("a deployment-key connection", () => {
       status: "refused",
     });
     const connection = connectedAs(await connectKey());
-    const args = { connection, caller };
+    const args = { connection, organization };
     const deploymentName = api.url.host;
     const accounts = await query("connection:forOrganization", { organization });
     expect(accounts).toMatchObject([
       { connection, method: "deployment-key", account: { id: deploymentName, name: organization }, resources: SERVER_RESOURCES, status: { _tag: "Connected" } },
     ]);
     expect(JSON.stringify([accounts, await connectionsOf(organization)])).not.toContain(deployKey);
-    expect(await issue(args)).toMatchObject({ status: "refused" });
-    const grant = (immutableId: string) =>
-      allow(
-        connection,
-        caller.holder,
-        [
-          { ...DEPLOY, immutableId },
-          { ...DEPLOY, permission: "administer" },
-        ],
-        organization,
-      );
-    await grant("previous-deployment");
-    expect(await run("servers:get", { ...args, id: organization })).toEqual({ status: "missing" });
-    expect(await issue(args)).toMatchObject({ status: "refused" });
-    await grant(deploymentName);
+    expect(await run("servers:resolve", { ...args, name: organization })).toEqual({ status: "resolved", immutableId: deploymentName });
+    expect(deploymentName).not.toContain("/");
     expect(await run("servers:get", { ...args, id: organization })).toEqual({
       status: "found",
       resource: { id: organization, name: organization, url: api.url.origin, hosting: "selfHosted" },
+    });
+    expect(await run("servers:get", { ...args, id: deploymentName })).toEqual({
+      status: "found",
+      resource: { id: organization, name: organization, url: api.url.origin, hosting: "selfHosted" },
+    });
+    expect(await run("servers:get", { ...args, id: "127.0.0.1:9999" })).toEqual({ status: "missing" });
+    expect(await run("servers:update", { ...args, id: deploymentName, changes: {} })).toEqual({
+      status: "refused",
+      reason: "a server has nothing to change",
+    });
+    expect(await run("servers:remove", { ...args, id: deploymentName })).toEqual({
+      status: "personNeeded",
+      reason: `deleting the server "${organization}" deletes everything it holds, so a person does it`,
+      url: "https://dashboard.convex.dev",
     });
     expect(await run("servers:create", { ...args, spec: { name: organization, hosting: { kind: "managed", region: "aws-us-east-1" } } })).toEqual({
       status: "refused",
@@ -185,15 +181,15 @@ describe("a deployment-key connection", () => {
     expect(await query("connection:forOrganization", { organization })).toMatchObject([
       { connection, account: { id: "d-acme", name: organization }, method: "deployment-key" },
     ]);
-    await allow(connection, caller.holder, [{ ...DEPLOY, immutableId: "d-acme" }], organization);
-    expect(await run("servers:get", { connection, caller, id: organization })).toMatchObject({
+    expect(await run("servers:resolve", { connection, organization, name: organization })).toEqual({ status: "resolved", immutableId: "d-acme" });
+    expect(await run("servers:get", { connection, organization, id: organization })).toMatchObject({
       status: "found",
       resource: { id: organization, hosting: "managed", url: api.url.origin },
     });
-    expect(await issue({ connection, caller })).toMatchObject({ status: "issued", variables: { CONVEX_DEPLOY_KEY: "prod:d-acme|test-deploy-key" } });
+    expect(await issue({ connection, organization })).toMatchObject({ status: "issued", variables: { CONVEX_DEPLOY_KEY: "prod:d-acme|test-deploy-key" } });
   });
 
-  test("a full handoff lists only its own server even with wildcard grants and reach", async () => {
+  test("a full handoff lists only its own server and resolves/accepts deploymentName with wildcard reach", async () => {
     const connection = connectedAs(
       await connectKey(
         JSON.stringify({
@@ -207,25 +203,53 @@ describe("a deployment-key connection", () => {
         ["*"],
       ),
     );
-    const args = { connection, caller };
-    await allow(
-      connection,
-      caller.holder,
-      [
-        { ...DEPLOY, instance: "*" },
-        { ...DEPLOY, instance: "*", permission: "administer" },
-      ],
-      organization,
-    );
+    const args = { connection, organization };
+    expect(await run("servers:resolve", { ...args, name: organization })).toEqual({ status: "resolved", immutableId: "d-acme" });
+    expect(await run("servers:resolve", { ...args, name: "other" })).toEqual({ status: "not_found" });
     expect(await run("servers:list", { ...args, parent: {} })).toEqual({
       status: "listed",
       resources: [{ id: organization, name: organization, url: api.url.origin, hosting: "selfHosted" }],
     });
+    expect(await run("servers:get", { ...args, id: "d-acme" })).toEqual({
+      status: "found",
+      resource: { id: organization, name: organization, url: api.url.origin, hosting: "selfHosted" },
+    });
     expect(await run("servers:get", { ...args, id: "other" })).toEqual({ status: "missing" });
     expect(await issue({ ...args, grant: { ...DEPLOY, instance: "other" } })).toMatchObject({ status: "refused" });
     expect(await run("servers:update", { ...args, id: organization, changes: {} })).toMatchObject({ status: "refused" });
+    expect(await run("servers:update", { ...args, id: "d-acme", changes: {} })).toEqual({
+      status: "refused",
+      reason: "a server has nothing to change",
+    });
     expect(await run("servers:remove", { ...args, id: organization })).toMatchObject({ status: "personNeeded" });
+    expect(await run("servers:remove", { ...args, id: "d-acme" })).toMatchObject({ status: "personNeeded" });
     expect(cloud.seen).toHaveLength(1);
+  });
+
+  test("refuses out-of-reach access by canonical name or opaque deploymentName", async () => {
+    const connection = connectedAs(await connectKey(JSON.stringify(inputs()), ["other"]));
+    const args = { connection, organization };
+    const deploymentName = api.url.host;
+    expect(await run("servers:resolve", { ...args, name: organization })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run("servers:get", { ...args, id: deploymentName })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run("servers:update", { ...args, id: deploymentName, changes: {} })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run("servers:remove", { ...args, id: deploymentName })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await issue(args)).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
   });
 
   test("a rejected key is neither stored nor quoted", async () => {
@@ -271,69 +295,124 @@ describe("a deployment-key connection", () => {
 });
 
 describe("a deploy job", () => {
-  test("with the grant gets a key for its organization's server, and the token is in nothing it gets", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY]);
+  test("gets a key for its organization's server, and the token is in nothing it gets", async () => {
     const answer = await issue();
     expect(answer).toMatchObject({ status: "issued", variables: { CONVEX_DEPLOY_KEY: "prod:d-acme|key-1" } });
     expect(JSON.stringify(answer)).not.toContain(TOKEN);
   });
 
-  test("with no grant gets nothing, and Convex isn't asked to make anything", async () => {
-    expect(await issue()).toMatchObject({ status: "refused" });
-    await allow(acme, "repository:r2", [DEPLOY]);
-    expect(await issue()).toMatchObject({ status: "refused" });
-    expect(cloud.writes).toBe(0);
-  });
-
   test("of another organization is refused with this organization's connection, and with its own can't name this server", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY]);
-    expect(await issue({ caller: { ...DEPLOYER, organization: "org-other" } })).toMatchObject({ status: "refused" });
-    await allow(other, DEPLOYER.holder, [DEPLOY, { ...DEPLOY, instance: "*" }]);
-    expect(await issue({ connection: other, caller: { ...DEPLOYER, organization: "org-other" } })).toMatchObject({ status: "refused" });
+    expect(await issue({ organization: "org-other" })).toMatchObject({ status: "refused" });
+    expect(await issue({ connection: other, organization: "org-other" })).toMatchObject({ status: "refused" });
     expect(cloud.deployKeys).toEqual([]);
   });
 
-  test("with a grant on every server gets a key for one, never for Jive's own", async () => {
-    await allow(acme, DEPLOYER.holder, [{ ...DEPLOY, instance: "*" }]);
+  test("refuses wildcard, out-of-reach, Jive's own server, and invalid server instances", async () => {
     for (const instance of ["*", "other", "jive-server", "acme/other", "acme%2fother", "acme ", "../acme", ""])
       expect(await issue({ grant: { ...DEPLOY, instance } })).toMatchObject({ status: "refused" });
     expect(await issue()).toMatchObject({ status: "issued" });
     expect(cloud.deployKeys.map(({ deployment }) => deployment)).toEqual(["d-acme"]);
   });
 
-  test("with a matching pinned grant gets a key only while the deployment matches one of its pins", async () => {
-    await allow(acme, DEPLOYER.holder, [
-      { ...DEPLOY, immutableId: "d-acme-before" },
-      { ...DEPLOY, immutableId: "d-acme" },
-    ]);
-    expect(await issue()).toMatchObject({ status: "issued" });
-    cloud.deployments = cloud.deployments.map((deployment) => (deployment.name === "d-acme" ? { ...deployment, name: "d-acme-again" } : deployment));
-    expect(await issue()).toMatchObject({ status: "refused" });
-    expect(cloud.deployKeys).toHaveLength(1);
-  });
-
-  test("is granted nothing by another organization's say", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY], "org-other").catch(() => {});
-    expect(await issue()).toMatchObject({ status: "refused" });
-    expect(cloud.writes).toBe(0);
-  });
-
-  test("may deploy and no more: it creates, lists and removes nothing", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY]);
-    const args = { connection: acme, caller: DEPLOYER };
-    expect(await run("servers:create", { ...args, spec: { name: "acme", hosting: { kind: "managed", region: "aws-us-east-1" } } })).toMatchObject({
+  test("is refused when the server is outside the connection's reach", async () => {
+    const narrow = await connect("acme", ["other"]);
+    expect(await issue({ connection: narrow, organization: "org-acme" })).toEqual({
       status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
     });
-    expect(await run("servers:list", { ...args, parent: {} })).toMatchObject({ status: "refused" });
-    expect(await run("servers:remove", { ...args, id: "acme" })).toMatchObject({ status: "refused" });
-    expect(await run("servers:update", { ...args, id: "acme", changes: {} })).toMatchObject({ status: "refused" });
-    expect(cloud.writes).toBe(0);
+    expect(cloud.deployKeys).toEqual([]);
   });
 
-  test("gets a key only as a deploy job, not as a build or context one", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY]);
+  test("gets a key only for the deploy permission and deploy job step", async () => {
     for (const step of ["build", "context"]) expect(await issue({ job: { ...JOB, step } })).toMatchObject({ status: "refused" });
+    expect(await issue({ grant: { ...DEPLOY, permission: "administer" } })).toMatchObject({ status: "refused" });
+    expect(await issue({ grant: { ...DEPLOY, resourceType: "project" } })).toMatchObject({ status: "refused" });
     expect(cloud.deployKeys).toEqual([]);
+  });
+});
+
+describe("resolve, immutable deploymentName IDs, and clearGrants", () => {
+  test("resolves canonical server name to deploymentName and accepts deploymentName on reads and writes", async () => {
+    expect(await run("servers:resolve", { connection: acme, organization: "org-acme", name: "acme" })).toEqual({
+      status: "resolved",
+      immutableId: "d-acme",
+    });
+    expect(await run("servers:resolve", { connection: acme, organization: "org-other", name: "acme" })).toEqual({
+      status: "refused",
+      reason: "the connection doesn't exist",
+    });
+    expect(await run("servers:resolve", { connection: acme, organization: "org-acme", name: "other" })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "other"',
+    });
+
+    const broad = await connect("acme", ["*"]);
+    const args = { connection: broad, organization: "org-acme" };
+    expect(await run("servers:resolve", { ...args, name: "acme" })).toEqual({ status: "resolved", immutableId: "d-acme" });
+    expect(await run("servers:resolve", { ...args, name: "other" })).toEqual({ status: "not_found" });
+    expect(await run("servers:resolve", { ...args, name: "jive-server" })).toEqual({ status: "not_found" });
+    expect(await run("servers:get", { ...args, id: "d-acme" })).toEqual({
+      status: "found",
+      resource: { id: "acme", name: "acme", url: "https://d-acme.convex.cloud", hosting: "managed" },
+    });
+    expect(await run("servers:update", { ...args, id: "d-acme", changes: {} })).toEqual({
+      status: "refused",
+      reason: "a server has nothing to change",
+    });
+    expect(await run("servers:remove", { ...args, id: "d-acme" })).toEqual({
+      status: "personNeeded",
+      reason: 'deleting the server "acme" deletes everything it holds, so a person does it',
+      url: "https://dashboard.convex.dev",
+    });
+    expect(await run("servers:get", { ...args, id: "d-other" })).toEqual({ status: "missing" });
+    expect(await run("servers:update", { ...args, id: "d-other", changes: {} })).toEqual({ status: "missing" });
+    expect(await run("servers:remove", { ...args, id: "d-other" })).toEqual({ status: "missing" });
+    cloud.projects = cloud.projects.filter(({ slug }) => slug !== "acme");
+    expect(await run("servers:resolve", { ...args, name: "acme" })).toEqual({ status: "not_found" });
+  });
+
+  test("refuses out-of-reach server operations on a Convex account connection", async () => {
+    const narrow = await connect("acme", ["other"]);
+    const args = { connection: narrow, organization: "org-acme" };
+    expect(await run("servers:resolve", { ...args, name: "acme" })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run("servers:get", { ...args, id: "acme" })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run("servers:update", { ...args, id: "acme", changes: {} })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run("servers:remove", { ...args, id: "acme" })).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+  });
+
+  test("clearGrants drains legacy rows from the deprecated grants table in bounded batches", async () => {
+    expect(await mutate("connection:clearGrants", {})).toEqual({ deleted: 0, done: true });
+    await t.run(async (ctx) => {
+      const stored = await ctx.db.query("connections").withIndex("by_creation_time").take(256);
+      const connectionId = first(stored)._id;
+      for (const index of Arr.range(1, 3)) {
+        await ctx.db.insert("grants", {
+          connection: connectionId,
+          holder: `repository:holder-${index}`,
+          organization: "org-acme",
+          resourceType: "server",
+          instance: "acme",
+          permission: "deploy",
+          names: "resource",
+        });
+      }
+    });
+    expect(await mutate("connection:clearGrants", { limit: 2 })).toEqual({ deleted: 2, done: false });
+    expect(await mutate("connection:clearGrants", { limit: 2 })).toEqual({ deleted: 1, done: true });
+    expect(await t.run((ctx) => ctx.db.query("grants").withIndex("by_creation_time").take(256))).toEqual([]);
+    expect(await mutate("connection:clearGrants", {})).toEqual({ deleted: 0, done: true });
   });
 });
 
@@ -345,8 +424,7 @@ describe("the team token", () => {
     expect(JSON.stringify(await query("connection:status", { connection: acme, organization: "org-acme" }))).not.toContain(TOKEN);
   });
 
-  test("is replaced by connecting again, which keeps the grants and ends nothing at Convex", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY]);
+  test("is replaced by connecting again, which ends nothing at Convex", async () => {
     const writes = cloud.writes;
     expect(await connect("acme")).toBe(acme);
     expect(cloud.writes).toBe(writes);
@@ -354,13 +432,10 @@ describe("the team token", () => {
   });
 
   test("an installing app wrote outlives a disconnect, since every organization's connection seals the same one", async () => {
-    await allow(other, "repository:r9", [{ ...DEPLOY, instance: "other" }]);
     expect(await run("connection:disconnect", { connection: acme, organization: "org-acme" })).toMatchObject({ status: "disconnected" });
     expect(cloud.live.has(TOKEN)).toBe(true);
     expect(cloud.seen.filter(({ path }) => path.endsWith("/delete_access_token"))).toEqual([]);
-    expect(
-      await issue({ connection: other, caller: { holder: "repository:r9", organization: "org-other" }, grant: { ...DEPLOY, instance: "other" } }),
-    ).toMatchObject({ status: "issued" });
+    expect(await issue({ connection: other, organization: "org-other", grant: { ...DEPLOY, instance: "other" } })).toMatchObject({ status: "issued" });
     expect(await issue()).toMatchObject({ status: "refused" });
   });
 
@@ -378,7 +453,6 @@ describe("the team token", () => {
   });
 
   test("is sent only over HTTPS or to 127.0.0.1", async () => {
-    await allow(acme, DEPLOYER.holder, [DEPLOY]);
     // The fake answers at this address too, so only the check on the address can refuse it.
     process.env["CONVEX_MANAGEMENT_API_URL"] = elsewhere();
     const answer = await issue();
@@ -388,19 +462,18 @@ describe("the team token", () => {
   });
 });
 
-test("an organization's owner may be given the right to create its server, and only its own", async () => {
-  const caller = { holder: "account:a1", organization: "org-fresh" };
+test("an organization's owner may create its server, and only its own", async () => {
+  const organization = "org-fresh";
   const connection = connectedAs(
     await run("connection:connect", {
       method: "convex-account",
       requested: [...SERVER_RESOURCES],
-      organization: "org-fresh",
+      organization,
       reach: ["fresh"],
       blob: blobFor("fresh", Option.none()),
     }),
   );
-  await allow(connection, caller.holder, [{ ...DEPLOY, instance: "fresh", permission: "administer" }]);
-  const create = (name: string) => run("servers:create", { connection, caller, spec: { name, hosting: { kind: "managed", region: "aws-us-east-1" } } });
+  const create = (name: string) => run("servers:create", { connection, organization, spec: { name, hosting: { kind: "managed", region: "aws-us-east-1" } } });
   for (const name of ["other", "jive-server", "FRESH"]) expect(await create(name)).toMatchObject({ status: "refused" });
   expect(cloud.writes).toBe(0);
   expect(await create("fresh")).toMatchObject({ status: "ready", resource: { id: "fresh", url: "https://d-fresh.convex.cloud" } });
@@ -521,9 +594,7 @@ describe("the Convex CLI's device sign-in", () => {
     }
 
     // Its team token serves a deploy job as before: the key is made with that token, for acme's deployment.
-    const caller = { holder: DEPLOYER.holder, organization: "acme" };
-    await allow(connection, caller.holder, [DEPLOY], "acme");
-    expect(await issue({ connection, caller })).toMatchObject({ status: "issued", variables: { CONVEX_DEPLOY_KEY: "prod:d-acme|key-1" } });
+    expect(await issue({ connection, organization: "acme" })).toMatchObject({ status: "issued", variables: { CONVEX_DEPLOY_KEY: "prod:d-acme|key-1" } });
     expect(callsTo("/create_deploy_key").map(({ maybeAuthorization }) => maybeAuthorization)).toEqual([Option.some(`Bearer ${first(minted()).secret}`)]);
     expect(cloud.projects.map(({ slug }) => slug)).toEqual(["jive-server", "acme", "other", "elsewhere"]);
   });
@@ -820,7 +891,6 @@ test("connection.setupSteps returns an empty list and connection.options exposes
 describe("the account's status", () => {
   const Accounts = Schema.Array(Schema.Struct({ status: Schema.Unknown }));
   const status = async () => first(Schema.decodeUnknownSync(Accounts)(await query("connection:forOrganization", { organization: "org-acme" }))).status;
-  beforeEach(() => allow(acme, DEPLOYER.holder, [DEPLOY]));
 
   test("is expired once Convex refuses the token, until the person signs in again", async () => {
     expect(await status()).toEqual({ _tag: "Connected" });

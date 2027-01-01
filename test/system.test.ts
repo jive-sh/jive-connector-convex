@@ -8,7 +8,7 @@ import { REFUSALS, blobOfDeviceSignIn, deploymentNameOf, type DeviceSignIn } fro
 import { convexSystem } from "../src/component/system";
 import { DEVICE_CODE, LEAK, TEAM, TOKEN, cloud, liveTokens, resetCloud, serveManagementApi, type Deployment, type IssuedToken } from "./fakeManagementApi";
 
-/** The connector's Convex code, against a fake Management API. The grant checks in front of it are the abstract's. */
+/** The connector's Convex code, against a fake Management API. The reach and ownership checks in front of it are the abstract's. */
 
 let api: ReturnType<typeof serveManagementApi>;
 beforeAll(() => {
@@ -29,12 +29,12 @@ const notCalled = async () => {
   throw new Error("this connector's code calls no function of its component");
 };
 const ctx: SystemCtx = { runQuery: notCalled, runMutation: notCalled, runAction: notCalled };
-const call = (token: ConvexCredential = credential) => ({
+const call = (token: ConvexCredential = credential, reach: ReadonlyArray<string> = [token.serverName]) => ({
   connection: "conn-1",
+  organization: "org1",
+  reach,
   token,
   ctx,
-  maybeImmutableIds: Option.none<ReadonlyArray<string>>(),
-  caller: { holder: "repository:r1", organization: "org1" },
 });
 const system = () => convexSystem({ managementApiUrl: () => api.url.origin, authUrl: () => api.url.origin });
 const run = async <A, E>(effect: Effect.Effect<A, E>): Promise<unknown> => {
@@ -52,14 +52,13 @@ interface IssueInput {
   readonly grant: typeof deployGrant;
   readonly step: "context" | "build" | "deploy";
   readonly credential: ConvexCredential;
-  readonly maybePinned: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }
-const DEPLOY: IssueInput = { grant: deployGrant, step: "deploy", credential, maybePinned: Option.none() };
-const issue = ({ grant, step, credential: token, maybePinned } = DEPLOY) =>
+const DEPLOY: IssueInput = { grant: deployGrant, step: "deploy", credential, reach: [credential.serverName] };
+const issue = ({ grant, step, credential: token, reach } = DEPLOY) =>
   run(
     system().issue({
-      ...call(token),
-      maybeImmutableIds: maybePinned,
+      ...call(token, reach),
       grant,
       job: { repository: { id: "r1", owner: "acme", name: "acme-organization" }, environment: "latest", step, ...NO_ID_TOKEN },
     }),
@@ -191,7 +190,7 @@ describe("deployment-key credentials", () => {
     }
   });
 
-  test("issues only the scoped key to a matching deploy step and grant", async () => {
+  test("issues only the scoped key to a matching deploy step, grant, and reach", async () => {
     const scoped = { ...DEPLOY, credential: deployment() };
     const expected = {
       status: "issued",
@@ -200,12 +199,49 @@ describe("deployment-key credentials", () => {
       maybeExpiresAt: Option.none(),
     };
     expect(await issue(scoped)).toEqual(expected);
-    expect(await issue({ ...scoped, maybePinned: Option.some(["old", "d-acme"]) })).toEqual(expected);
     for (const change of [{ resourceType: "project" }, { instance: "other" }, { permission: "administer" }]) {
       expect(await issue({ ...scoped, grant: { ...deployGrant, ...change } })).toMatchObject({ status: "refused" });
     }
     expect(await issue({ ...scoped, step: "build" })).toMatchObject({ status: "refused" });
-    for (const pins of [[], ["other"]]) expect(await issue({ ...scoped, maybePinned: Option.some(pins) })).toMatchObject({ status: "refused" });
+    expect(await issue({ ...scoped, reach: ["other"] })).toEqual({ status: "refused", reason: 'the connection doesn\'t reach "acme"' });
+    expect(cloud.seen).toEqual([]);
+  });
+
+  test("resolves its server to deploymentName and accepts deploymentName on get, update and remove while enforcing reach", async () => {
+    const token = deployment();
+    const expectedResource = { id: "acme", name: "acme", url: api.url.origin, hosting: "selfHosted" };
+    expect(await run(system().resources.server.resolve({ ...call(token), name: "acme", parts: { name: "acme" } }))).toEqual({
+      status: "resolved",
+      immutableId: "d-acme",
+    });
+    expect(await run(system().resources.server.resolve({ ...call(token, ["*"]), name: "other", parts: { name: "other" } }))).toEqual({ status: "not_found" });
+    expect(await run(system().resources.server.resolve({ ...call(token, ["other"]), name: "acme", parts: { name: "acme" } }))).toEqual({
+      failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
+    });
+    expect(await run(system().resources.server.get({ ...call(token), id: "d-acme", parts: {} }))).toEqual({ status: "found", resource: expectedResource });
+    expect(await run(system().resources.server.update({ ...call(token), id: "d-acme", parts: {}, changes: {} }))).toEqual({
+      status: "refused",
+      reason: "a server has nothing to change",
+    });
+    expect(await run(system().resources.server.remove({ ...call(token), id: "d-acme", parts: {} }))).toEqual({
+      status: "personNeeded",
+      reason: 'deleting the server "acme" deletes everything it holds, so a person does it',
+      url: "https://dashboard.convex.dev",
+    });
+    expect(await run(system().resources.server.get({ ...call(token), id: "d-other", parts: {} }))).toEqual({ status: "missing" });
+    expect(await run(system().resources.server.update({ ...call(token), id: "d-other", parts: {}, changes: {} }))).toEqual({ status: "missing" });
+    expect(await run(system().resources.server.remove({ ...call(token), id: "d-other", parts: {} }))).toEqual({ status: "missing" });
+    expect(await run(system().resources.server.get({ ...call(token, ["other"]), id: "d-acme", parts: {} }))).toEqual({
+      failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
+    });
+    expect(await run(system().resources.server.update({ ...call(token, ["other"]), id: "d-acme", parts: {}, changes: {} }))).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
+    expect(await run(system().resources.server.remove({ ...call(token, ["other"]), id: "d-acme", parts: {} }))).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
     expect(cloud.seen).toEqual([]);
   });
 });
@@ -266,9 +302,9 @@ describe("a deploy job's key", () => {
       reason: "whose production deployment is the one recorded",
     },
     {
-      name: "another deployment than the one the grant pins",
-      input: { ...DEPLOY, maybePinned: Option.some(["d-acme-before"]) },
-      reason: "is not the one the grant names",
+      name: "a server outside the connection's reach",
+      input: { ...DEPLOY, reach: ["other"] },
+      reason: 'the connection doesn\'t reach "acme"',
     },
     {
       name: "a server with no address recorded",
@@ -618,10 +654,11 @@ describe("a server", () => {
     });
     expect(cloud.writes).toBe(0);
   });
-  test("is not created in place of one a grant pins", async () => {
-    expect(
-      await run(system().resources.server.create({ ...call(fresh), maybeImmutableIds: Option.some(["d-fresh"]), spec: { name: "fresh", hosting: managed } })),
-    ).toEqual({ status: "refused", reason: "the grant names a server that exists, so none is created in its place" });
+  test("is not created when outside the connection's reach", async () => {
+    expect(await run(system().resources.server.create({ ...call(fresh, ["other"]), spec: { name: "fresh", hosting: managed } }))).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "fresh"',
+    });
     expect(cloud.writes).toBe(0);
   });
   test("is not created under another name than the connection's, in another region, for another team or self-hosted", async () => {
@@ -653,21 +690,66 @@ describe("a server", () => {
     cloud.maybeFailing = Option.none();
     expect(await create()).toEqual({ status: "refused", reason: expect.stringContaining("already has a project") });
   });
-  test("is read and listed only when it is the connection's", async () => {
-    const get = (id: string, maybeImmutableIds: Option.Option<ReadonlyArray<string>> = Option.none()) =>
-      run(system().resources.server.get({ ...call(), id, parts: { name: id }, maybeImmutableIds }));
-    expect(await get("acme")).toEqual({ status: "found", resource: { id: "acme", name: "acme", url: "https://d-acme.convex.cloud", hosting: "managed" } });
-    expect(await get("acme", Option.some(["d-acme-before", "d-acme"]))).toMatchObject({ status: "found" });
-    expect(await get("acme", Option.some(["d-acme-before"]))).toEqual({ status: "missing" });
-    for (const id of ["other", "jive-server", "nothing"]) expect(await get(id)).toEqual({ status: "missing" });
+  test("is read, resolved and listed only when it is the connection's and within reach", async () => {
+    const get = (id: string, reach: ReadonlyArray<string> = ["acme"], parts: Readonly<Record<string, string>> = { name: id }) =>
+      run(system().resources.server.get({ ...call(credential, reach), id, parts }));
+    const expectedResource = { id: "acme", name: "acme", url: "https://d-acme.convex.cloud", hosting: "managed" };
+    expect(await get("acme")).toEqual({ status: "found", resource: expectedResource });
+    expect(await get("d-acme", ["acme"], {})).toEqual({ status: "found", resource: expectedResource });
+    expect(await get("d-acme", ["*"], {})).toEqual({ status: "found", resource: expectedResource });
+    expect(await get("acme", ["other"])).toEqual({
+      failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
+    });
+    expect(await get("d-acme", ["other"], {})).toEqual({
+      failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
+    });
+    for (const id of ["other", "jive-server", "nothing", "d-other"]) expect(await get(id)).toEqual({ status: "missing" });
+    expect(await run(system().resources.server.resolve({ ...call(), name: "acme", parts: { name: "acme" } }))).toEqual({
+      status: "resolved",
+      immutableId: "d-acme",
+    });
+    expect(await run(system().resources.server.resolve({ ...call(credential, ["*"]), name: "other", parts: { name: "other" } }))).toEqual({
+      status: "not_found",
+    });
+    expect(await run(system().resources.server.resolve({ ...call(credential, ["*"]), name: "jive-server", parts: { name: "jive-server" } }))).toEqual({
+      status: "not_found",
+    });
+    expect(await run(system().resources.server.resolve({ ...call(credential, ["other"]), name: "acme", parts: { name: "acme" } }))).toEqual({
+      failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
+    });
     expect(await run(system().resources.server.list({ ...call(), parent: {} }))).toMatchObject([{ id: "acme" }]);
+    expect(await run(system().resources.server.list({ ...call(credential, ["other"]), parent: {} }))).toEqual([]);
     expect(
       await run(system().resources.server.list({ ...call({ ...credential, serverName: "jive-server", maybeServerUrl: Option.none() }), parent: {} })),
     ).toEqual([]);
+    cloud.projects = cloud.projects.filter(({ slug }) => slug !== "acme");
+    expect(await run(system().resources.server.resolve({ ...call(), name: "acme", parts: { name: "acme" } }))).toEqual({ status: "not_found" });
   });
-  test("is neither changed nor deleted by the connector", async () => {
-    expect(await run(system().resources.server.update({ ...call(), id: "acme", parts: { name: "acme" }, changes: {} }))).toMatchObject({ status: "refused" });
+  test("is neither changed nor deleted by the connector, by name or deploymentName, and enforces reach", async () => {
+    expect(await run(system().resources.server.update({ ...call(), id: "acme", parts: { name: "acme" }, changes: {} }))).toEqual({
+      status: "refused",
+      reason: "a server has nothing to change",
+    });
+    expect(await run(system().resources.server.update({ ...call(), id: "d-acme", parts: {}, changes: {} }))).toEqual({
+      status: "refused",
+      reason: "a server has nothing to change",
+    });
+    expect(await run(system().resources.server.update({ ...call(), id: "d-other", parts: {}, changes: {} }))).toEqual({ status: "missing" });
+    expect(await run(system().resources.server.update({ ...call(credential, ["other"]), id: "d-acme", parts: {}, changes: {} }))).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
     expect(await run(system().resources.server.remove({ ...call(), id: "acme", parts: { name: "acme" } }))).toMatchObject({ status: "personNeeded" });
+    expect(await run(system().resources.server.remove({ ...call(), id: "d-acme", parts: {} }))).toEqual({
+      status: "personNeeded",
+      reason: 'deleting the server "acme" deletes everything it holds, so a person does it',
+      url: "https://dashboard.convex.dev",
+    });
+    expect(await run(system().resources.server.remove({ ...call(), id: "d-other", parts: {} }))).toEqual({ status: "missing" });
+    expect(await run(system().resources.server.remove({ ...call(credential, ["other"]), id: "d-acme", parts: {} }))).toEqual({
+      status: "refused",
+      reason: 'the connection doesn\'t reach "acme"',
+    });
     expect(cloud.writes).toBe(0);
   });
 });

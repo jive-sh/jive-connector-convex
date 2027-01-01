@@ -68,17 +68,16 @@ export const teamUsage = action({
   },
   returns: teamUsageAnswerValidator,
   handler: async (ctx, args): Promise<TeamUsageAnswer> => {
-    const maybeSealed = Option.fromNullOr(
-      await ctx.runQuery(internal.connection.sealedOf, {
-        connection: args.connection,
-        organization: args.organization,
-      }),
-    );
-    if (Option.isNone(maybeSealed)) {
+    const access = await ctx.runQuery(internal.connection.sealedOf, {
+      connection: args.connection,
+      organization: args.organization,
+    });
+    if (access.status !== "allowed") {
       return { status: "refused" as const, reason: "that connection does not exist for this organization" };
     }
-    const binding = JSON.stringify([maybeSealed.value.organization, convexIdentity.system]);
-    const opened = await openCredential(Option.fromUndefinedOr(env.CONNECTION_KEY), maybeSealed.value, binding);
+    const sealed = access.connection;
+    const binding = JSON.stringify([sealed.organization, convexIdentity.system]);
+    const opened = await openCredential(Option.fromUndefinedOr(env.CONNECTION_KEY), sealed, binding);
     if (typeof opened === "string") {
       return { status: "refused" as const, reason: `the Convex connection credential could not be opened (${opened})` };
     }
@@ -167,7 +166,7 @@ export const teamUsage = action({
       if (outcome.failure.signInExpired) {
         await ctx.runMutation(internal.connection.expireSignIn, {
           connection: args.connection,
-          was: maybeSealed.value.sealed,
+          was: sealed.sealed,
         });
         return { status: "refused" as const, reason: "Convex no longer accepts this sign-in; sign in again." };
       }

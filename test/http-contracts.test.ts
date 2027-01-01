@@ -28,7 +28,6 @@ const before = ENVIRONMENT.map((name) => ({ name, maybeValue: Option.fromUndefin
 
 type Args = Record<string, unknown>;
 
-const ADMIN = { holder: "workflow:convex-contracts", organization: "org-acme" };
 const wire = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 const blobFor = (name: string, maybeServerUrl: Option.Option<string>) =>
   blobOfCredential({ teamToken: TOKEN, team: TEAM, serverName: name, maybeServerUrl, ownProject: "jive-server", endable: false });
@@ -43,13 +42,6 @@ let acme: string;
 
 const run = (name: string, args: Args) => t.action(makeFunctionReference<"action", Args, unknown>(name), args);
 const query = (name: string, args: Args) => t.query(makeFunctionReference<"query", Args, unknown>(name), args);
-const allow = (connection: string, grants: ReadonlyArray<Args>, organization = "org-acme") =>
-  t.mutation(makeFunctionReference<"mutation", Args, unknown>("connection:allow"), {
-    connection,
-    organization,
-    holder: ADMIN.holder,
-    grants: [...grants],
-  });
 
 interface PagedWireState {
   projectPages: Array<{
@@ -152,10 +144,6 @@ beforeEach(async () => {
       blob: blobFor("acme", Option.some("https://d-acme.convex.cloud")),
     }),
   );
-  await allow(acme, [
-    { resourceType: "server", instance: "*", permission: "administer" },
-    { resourceType: "server", instance: "*", permission: "deploy" },
-  ]);
   cloud.seen = [];
 });
 
@@ -335,7 +323,7 @@ describe("servers HTTP error contracts", () => {
       () => Response.json({ ...wire('{"unexpected":true}') }, { status: 200 }),
     ]) {
       cloud.maybeEveryCall = Option.some(badResponse);
-      const got = await run("servers:get", { connection: acme, caller: ADMIN, id: "acme" });
+      const got = await run("servers:get", { connection: acme, organization: "org-acme", id: "acme" });
       expect(got).toMatchObject({ status: "refused" });
       expect(JSON.stringify(got)).not.toContain(TOKEN);
       expect(JSON.stringify(got)).not.toContain(LEAK);
@@ -344,7 +332,7 @@ describe("servers HTTP error contracts", () => {
 
     // 401 on servers:get expires the connection.
     cloud.maybeEveryCall = Option.some(() => Response.json({ message: LEAK }, { status: 401 }));
-    const expired = await run("servers:get", { connection: acme, caller: ADMIN, id: "acme" });
+    const expired = await run("servers:get", { connection: acme, organization: "org-acme", id: "acme" });
     expect(expired).toMatchObject({ status: "refused" });
     expect(JSON.stringify(expired)).not.toContain(TOKEN);
     expect(JSON.stringify(expired)).not.toContain(LEAK);

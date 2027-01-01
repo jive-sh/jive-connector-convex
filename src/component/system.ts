@@ -1,6 +1,14 @@
 import { Array as Arr, Effect, Match, Option, Result, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { signInExpired, type ConnectorSystem, type DeviceCodeGrant, type SystemError, type SystemFailure } from "jive-abstract-connector";
+import {
+  reachIncludes,
+  signInExpired,
+  type ConnectorSystem,
+  type DeviceCodeGrant,
+  type SystemError,
+  type SystemFailure,
+  type SystemIssueGrant,
+} from "jive-abstract-connector";
 import type { backendHost } from "jive-resource-provider-backend-host";
 import { DEVICE_SCOPE } from "../oauth-app";
 import { CONVEX_ACCOUNT_OPTION_ID, CONVEX_DEPLOYMENT_KEY_OPTION_ID, convexIdentity } from "../identity";
@@ -29,6 +37,7 @@ interface Refusal {
   readonly reason: string;
 }
 const refused = (reason: string): Refusal => ({ status: "refused", reason });
+const outOfReach = (name: string): Refusal => refused(`the connection doesn't reach "${name}"`);
 
 const systemFailure = (message: string): SystemFailure => ({ _tag: "SystemFailure", message, maybeCode: Option.none() });
 
@@ -52,14 +61,39 @@ function refusalOfId(credential: ManagedCredential, id: string): Option.Option<R
   return Option.none();
 }
 
-/** Whether any pin allows this deployment, by the name Convex gave it and never gives another. */
-const matchesDeploymentPins = (deploymentName: string, maybeImmutableIds: Option.Option<ReadonlyArray<string>>): boolean =>
-  Option.match(maybeImmutableIds, { onNone: () => true, onSome: (pinned) => pinned.includes(deploymentName) });
-
-const matchesServer = (credential: DeploymentKeyCredential, id: string, maybeImmutableIds: Option.Option<ReadonlyArray<string>>) =>
-  id === credential.serverName && matchesDeploymentPins(credential.deploymentName, maybeImmutableIds);
-
 const deploymentResource = ({ serverName, serverUrl, hosting }: DeploymentKeyCredential) => ({ id: serverName, name: serverName, url: serverUrl, hosting });
+
+type FoundServer =
+  | {
+      readonly status: "found";
+      readonly resource: { readonly id: string; readonly name: string; readonly url: string; readonly hosting: "managed" | "selfHosted" };
+    }
+  | { readonly status: "missing" };
+
+/**
+ * Resolves a canonical server name or immutable `deploymentName` to the connected server, enforcing `reachIncludes`
+ * against the server's canonical project/team name.
+ */
+function* locateServer(input: {
+  readonly credential: ConvexCredential;
+  readonly id: string;
+  readonly reach: ReadonlyArray<string>;
+}): Effect.fn.Return<FoundServer | Refusal, ManagementRequestFailed, ManagementApi> {
+  const { credential, id, reach } = input;
+  if (isDeploymentKey(credential)) {
+    if (id !== credential.serverName && id !== credential.deploymentName) return { status: "missing" };
+    if (!reachIncludes(reach, credential.serverName)) return outOfReach(credential.serverName);
+    return { status: "found", resource: deploymentResource(credential) };
+  }
+  if (credential.serverName === credential.ownProject || id === credential.ownProject) return { status: "missing" };
+  if (id === credential.serverName && !reachIncludes(reach, credential.serverName)) return outOfReach(credential.serverName);
+  const maybeDeployment = yield* findServer(credential);
+  if (Option.isNone(maybeDeployment)) return { status: "missing" };
+  const deployment = maybeDeployment.value;
+  if (id !== credential.serverName && id !== deployment.name) return { status: "missing" };
+  if (!reachIncludes(reach, credential.serverName)) return outOfReach(credential.serverName);
+  return { status: "found", resource: resourceOf(credential, deployment) };
+}
 
 /** The project's production deployments; none when there is no such project. */
 function* productionDeploymentsOf(
@@ -83,17 +117,18 @@ function* findServer(credential: ManagedCredential): Effect.fn.Return<Option.Opt
 
 /**
  * The deployment a deploy key may be made for, or why none may: the token is still of the recorded team, the project is
- * the organization's, its production deployment is the one recorded and the one the grant pins, and it isn't Jive's own
- * server's. Reads only.
+ * the organization's and within reach, its production deployment is the one recorded, and it isn't Jive's own server's.
+ * Reads only.
  */
 function* mintableServer(input: {
   readonly credential: ManagedCredential;
   readonly id: string;
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }): Effect.fn.Return<ManagedServer | Refusal, ManagementRequestFailed, ManagementApi> {
-  const { credential, id, maybeImmutableIds } = input;
+  const { credential, id, reach } = input;
   const maybeRefusal = refusalOfId(credential, id);
   if (Option.isSome(maybeRefusal)) return maybeRefusal.value;
+  if (!reachIncludes(reach, credential.serverName)) return outOfReach(credential.serverName);
   const api = yield* ManagementApi;
   const { teamToken: token, team } = credential;
   if ((yield* api.teamOfToken(token)) !== team) return refused(`the Convex server of ${id} is not in the team the token is of`);
@@ -102,7 +137,6 @@ function* mintableServer(input: {
     return refused(`the team has no project "${id}" whose production deployment is the one recorded`);
   }
   const deployment = maybeDeployment.value;
-  if (!matchesDeploymentPins(deployment.name, maybeImmutableIds)) return refused(`the production deployment of "${id}" is not the one the grant names`);
   const ownDeployments = yield* productionDeploymentsOf(credential, credential.ownProject);
   // Not found means it can't be told apart, so no key.
   if (ownDeployments.length === 0) return refused("Jive's own server's deployment could not be found, so no deployment can be told apart from it");
@@ -122,10 +156,16 @@ const resourceOf = (credential: ManagedCredential, deployment: ConvexCloudDeploy
  * refused, never adopted: adopting would let a deploy overwrite whatever that project runs. A failure after the project
  * exists says so, and later attempts are refused until a person removes it.
  */
-function* createServer(input: { readonly credential: ManagedCredential; readonly name: string; readonly region: string }) {
-  const { credential, name, region } = input;
+function* createServer(input: {
+  readonly credential: ManagedCredential;
+  readonly name: string;
+  readonly region: string;
+  readonly reach: ReadonlyArray<string>;
+}) {
+  const { credential, name, region, reach } = input;
   const maybeRefusal = refusalOfId(credential, name);
   if (Option.isSome(maybeRefusal)) return maybeRefusal.value;
+  if (!reachIncludes(reach, credential.serverName)) return outOfReach(credential.serverName);
   if (Option.isSome(credential.maybeServerUrl)) return refused("this connection already has a recorded production deployment");
   if (!REGIONS.includes(region)) return refused(`no server is created in the region "${region}"`);
   const api = yield* ManagementApi;
@@ -146,16 +186,17 @@ function* createServer(input: { readonly credential: ManagedCredential; readonly
 /** Makes one job's deploy key. Only a deploy job's, and only for `deploy` on the one server the connection is for. */
 function* issueDeployKey(input: {
   readonly credential: ConvexCredential;
-  readonly grant: { readonly resourceType: string; readonly instance: string; readonly permission: string };
+  readonly grant: SystemIssueGrant;
   readonly job: { readonly repository: { readonly owner: string; readonly name: string }; readonly step: string };
-  readonly maybeImmutableIds: Option.Option<ReadonlyArray<string>>;
+  readonly reach: ReadonlyArray<string>;
 }) {
-  const { credential, grant, job, maybeImmutableIds } = input;
+  const { credential, grant, job, reach } = input;
   if (grant.resourceType !== "server" || grant.permission !== "deploy")
     return refused(`there is no credential for "${grant.permission}" on a ${grant.resourceType}`);
   if (job.step !== "deploy") return refused(`only a deploy job gets a deploy key; this is the ${job.step} job`);
   if (isDeploymentKey(credential)) {
-    if (!matchesServer(credential, grant.instance, maybeImmutableIds)) return refused("the grant does not match the connected Convex deployment");
+    if (grant.instance !== credential.serverName) return refused("the grant does not match the connected Convex deployment");
+    if (!reachIncludes(reach, credential.serverName)) return outOfReach(credential.serverName);
     return {
       status: "issued" as const,
       variables: { CONVEX_DEPLOY_KEY: credential.deployKey },
@@ -163,7 +204,7 @@ function* issueDeployKey(input: {
       maybeExpiresAt: Option.none<number>(),
     };
   }
-  const mintable = yield* mintableServer({ credential, id: grant.instance, maybeImmutableIds });
+  const mintable = yield* mintableServer({ credential, id: grant.instance, reach });
   if (mintable.status === "refused") return mintable;
   const api = yield* ManagementApi;
   const keyName = `jive-${job.repository.owner}-${job.repository.name}-${crypto.randomUUID()}`;
@@ -313,42 +354,60 @@ export function convexSystem(input: { readonly managementApiUrl: () => string; r
             : "a Convex team token doesn't expire, so there is nothing to refresh",
         ),
       ),
-    issue: ({ token: credential, grant, job, maybeImmutableIds }) => withApi(() => issueDeployKey({ credential, grant, job, maybeImmutableIds })),
+    issue: ({ token: credential, grant, job, reach }) => withApi(() => issueDeployKey({ credential, grant, job, reach })),
     resources: {
       server: {
-        create: ({ token: credential, spec, maybeImmutableIds }) =>
+        create: ({ token: credential, spec, reach }) =>
           withApi(function* () {
             if (isDeploymentKey(credential))
               return refused("a deployment-key connection manages only its own server; connect a Convex account to create new projects");
-            if (Option.isSome(maybeImmutableIds)) return refused("the grant names a server that exists, so none is created in its place");
             if (spec.hosting.kind === "selfHosted") return refused("a self-hosted server is the person's own, so it is not created here");
-            return yield* createServer({ credential, name: spec.name, region: spec.hosting.region });
+            return yield* createServer({ credential, name: spec.name, region: spec.hosting.region, reach });
           }),
-        get: ({ token: credential, id, maybeImmutableIds }) =>
+        get: ({ token: credential, id, reach }) =>
+          pipe(
+            withApi(() => locateServer({ credential, id, reach })),
+            Effect.flatMap((located) => (located.status === "refused" ? Effect.fail(systemFailure(located.reason)) : Effect.succeed(located))),
+          ),
+        list: ({ token: credential, reach }) =>
           withApi(function* () {
-            if (isDeploymentKey(credential)) {
-              if (!matchesServer(credential, id, maybeImmutableIds)) return { status: "missing" as const };
-              return { status: "found" as const, resource: deploymentResource(credential) };
-            }
-            if (Option.isSome(refusalOfId(credential, id))) return { status: "missing" as const };
-            const maybeDeployment = Option.filter(yield* findServer(credential), (deployment) => matchesDeploymentPins(deployment.name, maybeImmutableIds));
-            if (Option.isNone(maybeDeployment)) return { status: "missing" as const };
-            return { status: "found" as const, resource: resourceOf(credential, maybeDeployment.value) };
-          }),
-        list: ({ token: credential }) =>
-          withApi(function* () {
+            if (!reachIncludes(reach, credential.serverName)) return [];
             if (isDeploymentKey(credential)) return [deploymentResource(credential)];
             if (credential.serverName === credential.ownProject) return [];
             const maybeDeployment = yield* findServer(credential);
             return Option.toArray(Option.map(maybeDeployment, (deployment) => resourceOf(credential, deployment)));
           }),
-        update: () => Effect.succeed(refused("a server has nothing to change")),
-        remove: ({ id }) =>
-          Effect.succeed({
-            status: "personNeeded" as const,
-            reason: `deleting the server "${id}" deletes everything it holds, so a person does it`,
-            url: "https://dashboard.convex.dev",
+        update: ({ token: credential, id, reach }) =>
+          withApi(function* () {
+            const located = yield* locateServer({ credential, id, reach });
+            if (located.status !== "found") return located;
+            return refused("a server has nothing to change");
           }),
+        remove: ({ token: credential, id, reach }) =>
+          withApi(function* () {
+            const located = yield* locateServer({ credential, id, reach });
+            if (located.status !== "found") return located;
+            return {
+              status: "personNeeded" as const,
+              reason: `deleting the server "${located.resource.name}" deletes everything it holds, so a person does it`,
+              url: "https://dashboard.convex.dev",
+            };
+          }),
+        resolve: ({ token: credential, name, reach }) =>
+          pipe(
+            withApi(function* () {
+              if (!reachIncludes(reach, name)) return outOfReach(name);
+              if (isDeploymentKey(credential)) {
+                if (name !== credential.serverName) return { status: "not_found" as const };
+                return { status: "resolved" as const, immutableId: credential.deploymentName };
+              }
+              if (Option.isSome(refusalOfId(credential, name))) return { status: "not_found" as const };
+              const maybeDeployment = yield* findServer(credential);
+              if (Option.isNone(maybeDeployment)) return { status: "not_found" as const };
+              return { status: "resolved" as const, immutableId: maybeDeployment.value.name };
+            }),
+            Effect.flatMap((answer) => (answer.status === "refused" ? Effect.fail(systemFailure(answer.reason)) : Effect.succeed(answer))),
+          ),
       },
     },
   };
