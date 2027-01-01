@@ -37,6 +37,7 @@ const call = (token: ConvexCredential = credential, reach: ReadonlyArray<string>
   ctx,
 });
 const system = () => convexSystem({ managementApiUrl: () => api.url.origin, authUrl: () => api.url.origin });
+const resolveServer = () => Option.getOrThrow(Option.fromUndefinedOr(system().resources.server.resolve));
 const run = async <A, E>(effect: Effect.Effect<A, E>): Promise<unknown> => {
   const result = await Effect.runPromise(pipe(effect, Effect.result));
   return Result.isFailure(result) ? { failed: result.failure } : result.success;
@@ -210,12 +211,12 @@ describe("deployment-key credentials", () => {
   test("resolves its server to deploymentName and accepts deploymentName on get, update and remove while enforcing reach", async () => {
     const token = deployment();
     const expectedResource = { id: "acme", name: "acme", url: api.url.origin, hosting: "selfHosted" };
-    expect(await run(system().resources.server.resolve({ ...call(token), name: "acme", parts: { name: "acme" } }))).toEqual({
+    expect(await run(resolveServer()({ ...call(token), name: "acme", parts: { name: "acme" } }))).toEqual({
       status: "resolved",
       immutableId: "d-acme",
     });
-    expect(await run(system().resources.server.resolve({ ...call(token, ["*"]), name: "other", parts: { name: "other" } }))).toEqual({ status: "not_found" });
-    expect(await run(system().resources.server.resolve({ ...call(token, ["other"]), name: "acme", parts: { name: "acme" } }))).toEqual({
+    expect(await run(resolveServer()({ ...call(token, ["*"]), name: "other", parts: { name: "other" } }))).toEqual({ status: "not_found" });
+    expect(await run(resolveServer()({ ...call(token, ["other"]), name: "acme", parts: { name: "acme" } }))).toEqual({
       failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
     });
     expect(await run(system().resources.server.get({ ...call(token), id: "d-acme", parts: {} }))).toEqual({ status: "found", resource: expectedResource });
@@ -704,17 +705,17 @@ describe("a server", () => {
       failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
     });
     for (const id of ["other", "jive-server", "nothing", "d-other"]) expect(await get(id)).toEqual({ status: "missing" });
-    expect(await run(system().resources.server.resolve({ ...call(), name: "acme", parts: { name: "acme" } }))).toEqual({
+    expect(await run(resolveServer()({ ...call(), name: "acme", parts: { name: "acme" } }))).toEqual({
       status: "resolved",
       immutableId: "d-acme",
     });
-    expect(await run(system().resources.server.resolve({ ...call(credential, ["*"]), name: "other", parts: { name: "other" } }))).toEqual({
+    expect(await run(resolveServer()({ ...call(credential, ["*"]), name: "other", parts: { name: "other" } }))).toEqual({
       status: "not_found",
     });
-    expect(await run(system().resources.server.resolve({ ...call(credential, ["*"]), name: "jive-server", parts: { name: "jive-server" } }))).toEqual({
+    expect(await run(resolveServer()({ ...call(credential, ["*"]), name: "jive-server", parts: { name: "jive-server" } }))).toEqual({
       status: "not_found",
     });
-    expect(await run(system().resources.server.resolve({ ...call(credential, ["other"]), name: "acme", parts: { name: "acme" } }))).toEqual({
+    expect(await run(resolveServer()({ ...call(credential, ["other"]), name: "acme", parts: { name: "acme" } }))).toEqual({
       failed: { _tag: "SystemFailure", message: 'the connection doesn\'t reach "acme"', maybeCode: Option.none() },
     });
     expect(await run(system().resources.server.list({ ...call(), parent: {} }))).toMatchObject([{ id: "acme" }]);
@@ -723,7 +724,7 @@ describe("a server", () => {
       await run(system().resources.server.list({ ...call({ ...credential, serverName: "jive-server", maybeServerUrl: Option.none() }), parent: {} })),
     ).toEqual([]);
     cloud.projects = cloud.projects.filter(({ slug }) => slug !== "acme");
-    expect(await run(system().resources.server.resolve({ ...call(), name: "acme", parts: { name: "acme" } }))).toEqual({ status: "not_found" });
+    expect(await run(resolveServer()({ ...call(), name: "acme", parts: { name: "acme" } }))).toEqual({ status: "not_found" });
   });
   test("is neither changed nor deleted by the connector, by name or deploymentName, and enforces reach", async () => {
     expect(await run(system().resources.server.update({ ...call(), id: "acme", parts: { name: "acme" }, changes: {} }))).toEqual({
