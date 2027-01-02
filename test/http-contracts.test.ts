@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest, type TestConvex } from "convex-test";
 import { makeFunctionReference } from "convex/server";
-import { Array as Arr, Option, Schema } from "effect";
+import { Array as Arr, Effect, Option, Schema } from "effect";
+import { guardLoopbackOnlyFetch, runConnectorConformance } from "jive-abstract-connector";
 import { SERVER_RESOURCES } from "../src/component/credential";
 import { blobOfCredential } from "../src/component/managedCredential";
 import schema from "../src/component/schema";
-import { DEVICE_CODE, LEAK, TEAM, TOKEN, USER_CODE, cloud, resetCloud, secrets, serveManagementApi } from "./fakeManagementApi";
+import { blobOfDeviceSignIn } from "../src/component/signIn";
+import { DEVICE_CODE, LEAK, TEAM, TOKEN, USER_CODE, cloud, issuedTokens, liveTokens, resetCloud, secrets, serveManagementApi } from "./fakeManagementApi";
 
 /**
  * Real HTTP wire-contract & pagination tests for `jive-connector-convex`:
@@ -145,6 +147,170 @@ beforeEach(async () => {
     }),
   );
   cloud.seen = [];
+});
+
+test("the shared lifecycle protects both Convex sign-in methods over loopback", async () => {
+  const deployKey = "d-acme|conformance-test-admin-key";
+  const team = "org-managed";
+  const direct = "acme";
+  const privateValues = () => [...secrets(), LEAK, deployKey];
+  const clean = (answer: unknown) => {
+    const encoded = JSON.stringify(answer);
+    expect(privateValues().some((secret) => encoded.includes(secret))).toBe(false);
+    return answer;
+  };
+  const signIn = async (organization: string, method: string, blob: string) =>
+    connectedAs(clean(await run("connection:connect", { organization, method, blob, reach: ["acme"], requested: [...SERVER_RESOURCES] })));
+  const connectTeam = () => signIn(team, "convex-account", blobFor("acme", Option.some("https://d-acme.convex.cloud")));
+  const verifyKey = "/api/v1/list_environment_variables";
+  let directStart = 0;
+  const connectKey = async () => {
+    cloud.maybeOverride = Option.some({ path: verifyKey, answer: () => Response.json({ environmentVariables: {} }) });
+    const start = cloud.seen.length;
+    directStart = start;
+    try {
+      const connection = await signIn(direct, "deployment-key", JSON.stringify({ "server-url": api.url.origin, "deploy-key": deployKey }));
+      const calls = cloud.seen.slice(start);
+      expect(calls.map(({ method, path }) => ({ method, path }))).toEqual([{ method: "GET", path: verifyKey }]);
+      expect(Option.contains(Option.getOrThrow(Arr.head(calls)).maybeAuthorization, `Convex ${deployKey}`)).toBe(true);
+      return connection;
+    } finally {
+      cloud.maybeOverride = Option.none();
+    }
+  };
+  type Caller = { readonly connection: string; readonly organization: string };
+  const resolve = async (caller: Caller, name = "acme") => clean(await run("servers:resolve", { ...caller, name }));
+  // The existing org-acme fixture has the same team and server. An account match cannot authorize another connection.
+  const shared = {
+    requested: SERVER_RESOURCES,
+    otherOrganization: "org-acme",
+    maybeSetupStep: Option.none(),
+    callProtectedResource: async (caller: Caller) => {
+      const answer = await resolve(caller);
+      expect(answer).toMatchObject({ status: "refused" });
+      return answer;
+    },
+    maybeOutOfReachCall: Option.some(async (caller: Caller) => {
+      const answer = await resolve(caller, "other");
+      expect(answer).toEqual({ status: "refused", reason: 'the connection doesn\'t reach "other"' });
+      return answer;
+    }),
+  };
+  const errors: Array<number> = [];
+  const failReads = async (status: number) => {
+    cloud.maybeEveryCall = Option.some(() => {
+      errors.push(status);
+      return Response.json({ message: `${TOKEN} ${LEAK}` }, { status });
+    });
+  };
+  const recover = async () => {
+    cloud.maybeEveryCall = Option.none();
+  };
+  const deployments = cloud.deployments;
+  const restoreFetch = guardLoopbackOnlyFetch();
+  try {
+    const report = await Effect.runPromise(
+      runConnectorConformance({
+        backend: {
+          action: (ref, args) => t.action(ref, args).then(clean),
+          mutation: (ref, args) => t.mutation(ref, args).then(clean),
+          query: (ref, args) => t.query(ref, args).then(clean),
+          maybeStoredRows: Option.some(() => t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").take(256))),
+        },
+        secrets: privateValues,
+        httpCallCount: () => cloud.seen.length,
+        accountKinds: [
+          {
+            ...shared,
+            kind: "team",
+            method: "convex-account",
+            organization: team,
+            connect: connectTeam,
+            verifyAuthorizedCall: async (caller) => {
+              const start = cloud.seen.length;
+              const answer = await resolve(caller);
+              expect(answer).toEqual({ status: "resolved", immutableId: "d-acme" });
+              const calls = cloud.seen.slice(start);
+              expect(calls.map(({ path }) => path)).toEqual([`/teams/${TEAM}/projects/acme`, "/projects/2/list_deployments"]);
+              const authorized = calls.every(({ method, maybeAuthorization }) => method === "GET" && Option.contains(maybeAuthorization, `Bearer ${TOKEN}`));
+              expect(authorized).toBe(true);
+              return answer;
+            },
+            maybeSecretLeakCheck: Option.some({
+              triggerLeak: async () => {
+                cloud.deployments = deployments.map((entry) => (entry.name === "d-acme" ? { ...entry, name: TOKEN } : entry));
+              },
+              restore: async () => {
+                cloud.deployments = deployments;
+              },
+            }),
+            maybeExpiryFlow: Option.some({
+              nonExpiryErrors: [403, 429, 503].map((status) => ({ name: String(status), trigger: () => failReads(status), restore: recover })),
+              triggerExpiry: () => failReads(401),
+              restoreAfterExpiry: recover,
+              reconnect: async () => {
+                // The installing app still uses its token in org-acme. Only the new sign-in may be revoked.
+                cloud.device = "approved";
+                const blob = blobOfDeviceSignIn({
+                  deviceCode: DEVICE_CODE,
+                  serverName: "acme",
+                  serverUrl: "https://d-acme.convex.cloud",
+                  ownProject: "jive-server",
+                });
+                const connection = await signIn(team, "convex-account", blob);
+                expect(issuedTokens("team").length).toBe(1);
+                const replacement = Option.getOrThrow(Arr.head(issuedTokens("team")));
+                expect(cloud.live.has(TOKEN) && cloud.live.has(replacement.secret) && replacement.secret !== TOKEN).toBe(true);
+                expect(liveTokens("personal").length).toBe(0);
+                const rows = await t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").take(3));
+                clean(rows);
+                expect(rows.filter((row) => row.organization === team).map((row) => String(row._id))).toEqual([connection]);
+                const start = cloud.seen.length;
+                expect(await resolve({ connection, organization: team })).toEqual({ status: "resolved", immutableId: "d-acme" });
+                const reads = cloud.seen.slice(start);
+                expect(reads.length).toBe(2);
+                expect(reads.every(({ maybeAuthorization }) => Option.contains(maybeAuthorization, `Bearer ${replacement.secret}`))).toBe(true);
+                return connection;
+              },
+            }),
+            maybeVerifyDisconnected: Option.some(async () => {
+              expect(errors).toEqual([403, 429, 503, 401]);
+              expect(cloud.seen.filter(({ path }) => path === `/teams/${TEAM}/delete_access_token`).length).toBe(1);
+              expect(liveTokens("team").length).toBe(1);
+              expect(cloud.live.has(TOKEN)).toBe(true);
+              expect(await resolve({ connection: acme, organization: "org-acme" })).toEqual({ status: "resolved", immutableId: "d-acme" });
+            }),
+          },
+          {
+            ...shared,
+            kind: "deployment-key",
+            method: "deployment-key",
+            organization: direct,
+            connect: connectKey,
+            verifyAuthorizedCall: async (caller) => {
+              const start = cloud.seen.length;
+              const answer = await resolve(caller);
+              expect(answer).toEqual({ status: "resolved", immutableId: api.url.host });
+              expect(clean(await run("servers:get", { ...caller, id: api.url.host }))).toEqual({
+                status: "found",
+                resource: { id: direct, name: direct, url: api.url.origin, hosting: "selfHosted" },
+              });
+              expect(cloud.seen).toHaveLength(start);
+              return answer;
+            },
+            maybeExpiryFlow: Option.none(),
+            maybeVerifyDisconnected: Option.some(async () => {
+              expect(cloud.seen.slice(directStart).map(({ method, path }) => ({ method, path }))).toEqual([{ method: "GET", path: verifyKey }]);
+              expect(cloud.deployKeys).toEqual([]);
+            }),
+          },
+        ],
+      }),
+    );
+    expect(report).toEqual({ resourceTypesCount: 1, schemaProviders: ["backend-host"], verifiedAccountKinds: ["team", "deployment-key"] });
+  } finally {
+    restoreFetch();
+  }
 });
 
 describe("usage:teamUsage pagination and failure isolation", () => {
