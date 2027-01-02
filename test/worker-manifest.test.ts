@@ -76,10 +76,11 @@ describe("CONVEX_WORKER_MANIFEST", () => {
 
   test("src/worker-manifest.ts has zero convex/*, _generated/*, or process.env dependencies", async () => {
     const source = await Bun.file(new URL("../src/worker-manifest.ts", import.meta.url)).text();
-    expect(source).not.toContain('"convex/');
-    expect(source).not.toContain("'convex/");
-    expect(source).not.toContain("_generated");
-    expect(source).not.toContain("process.env");
+    const codeOnly = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    expect(codeOnly).not.toContain('"convex/');
+    expect(codeOnly).not.toContain("'convex/");
+    expect(codeOnly).not.toContain("_generated");
+    expect(codeOnly).not.toContain("process.env");
   });
 });
 
