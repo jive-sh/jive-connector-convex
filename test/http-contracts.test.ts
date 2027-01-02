@@ -251,7 +251,12 @@ test("the shared lifecycle protects both Convex sign-in methods over loopback", 
               reconnect: async () => {
                 // The installing app still uses its token in org-acme. Only the new sign-in may be revoked.
                 cloud.device = "approved";
-                const blob = blobOfDeviceSignIn({ deviceCode: DEVICE_CODE, serverName: "acme", serverUrl: "https://d-acme.convex.cloud", ownProject: "jive-server" });
+                const blob = blobOfDeviceSignIn({
+                  deviceCode: DEVICE_CODE,
+                  serverName: "acme",
+                  serverUrl: "https://d-acme.convex.cloud",
+                  ownProject: "jive-server",
+                });
                 const connection = await signIn(team, "convex-account", blob);
                 expect(issuedTokens("team").length).toBe(1);
                 const replacement = Option.getOrThrow(Arr.head(issuedTokens("team")));
@@ -259,7 +264,7 @@ test("the shared lifecycle protects both Convex sign-in methods over loopback", 
                 expect(liveTokens("personal").length).toBe(0);
                 const rows = await t.run((ctx) => ctx.db.query("connections").withIndex("by_creation_time").take(3));
                 clean(rows);
-                expect(rows.filter((row) => row.organization === team).map((row) => row._id)).toEqual([connection]);
+                expect(rows.filter((row) => row.organization === team).map((row) => String(row._id))).toEqual([connection]);
                 const start = cloud.seen.length;
                 expect(await resolve({ connection, organization: team })).toEqual({ status: "resolved", immutableId: "d-acme" });
                 const reads = cloud.seen.slice(start);
